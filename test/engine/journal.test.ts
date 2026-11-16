@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { JsonlAppender, StateFileWriter, ensureTrailingNewline, writeFileAtomic } from '../../src/engine/io.ts'
-import { JournalCache, canonicalJson, computeCallKey, parseJournal } from '../../src/engine/journal.ts'
+import { JournalCache, canonicalJson, computeCallKey, parseJournal, parseJournalLines } from '../../src/engine/journal.ts'
 import { readFileSync } from 'node:fs'
 
 const base = { prompt: 'p', cwd: '/c' }
@@ -134,5 +134,28 @@ describe('io', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('journal: interrupted entries', () => {
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }
+  const interrupted = (key: string, sessionId: string) =>
+    JSON.stringify({ key, seq: 0, ok: false, interrupted: true, label: 'x', sessionId, reason: 'usage_limit: hit', usage, costUsd: 0, ts: 't' })
+  const done = (key: string) => JSON.stringify({ key, seq: 0, ok: true, label: 'x', result: 'r', usage, costUsd: 0, ts: 't' })
+
+  test('parseJournal keeps only successes; parseJournalLines also interrupted ones with a session', () => {
+    const text = [interrupted('a', 's1'), done('b'), JSON.stringify({ key: 'c', seq: 0, ok: false, interrupted: true, label: 'x' }), '{broken'].join('\n')
+    assert.deepEqual(parseJournal(text).map((e) => e.key), ['b'])
+    assert.deepEqual(parseJournalLines(text).map((e) => e.key), ['a', 'b'])
+  })
+
+  test('lookupInterrupted: the latest session wins, a later success supersedes it, an earlier success is never shadowed', () => {
+    const cache = new JournalCache(parseJournalLines([interrupted('a', 's1'), interrupted('a', 's2'), interrupted('b', 's3'), done('b'), done('c'), interrupted('c', 's4')].join('\n')))
+    assert.equal(cache.lookupInterrupted('a', 0)?.sessionId, 's2')
+    assert.equal(cache.lookup('a', 0), undefined)
+    assert.equal(cache.lookupInterrupted('b', 0), undefined)
+    assert.equal(cache.lookup('b', 0)?.result, 'r')
+    assert.equal(cache.lookupInterrupted('c', 0), undefined)
+    assert.equal(cache.size, 2)
   })
 })

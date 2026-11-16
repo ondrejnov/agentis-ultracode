@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_SUBAGENT_SYSTEM_PROMPT, runClaude } from '../../src/runner/claude.ts'
 import type { ClaudeProgress, ClaudeRunRequest } from '../../src/types.ts'
@@ -392,6 +392,36 @@ describe('runClaude – retry', () => {
     assert.ok(!log[2]!.args.includes('--resume'))
     assert.equal(log[2]!.prompt, original)
     // the fresh third attempt is attempt 3 of the original prompt → past no-result-times → success
+    assert.equal(r.ok, true)
+  })
+
+  it('caller-given resumeSessionId (agent interrupted in an earlier run) → the first attempt continues that session', async () => {
+    setup()
+    const original = 'review the code [[fake:text done]]'
+    // the earlier run's session (fake claude reads the directives of a resumed session from its saved prompt)
+    mkdirSync(sb.stateDir, { recursive: true })
+    writeFileSync(join(sb.stateDir, 'session-ses-prev.prompt'), original)
+    const r = await runClaude(req(original, { resumeSessionId: 'ses-prev', resumeReason: 'usage_limit: limit hit' }))
+    assert.equal(r.ok, true)
+    assert.equal(r.attempts, 1)
+    const log = readLog(sb)
+    assert.equal(argOf(log[0]!.args, '--resume'), 'ses-prev')
+    assert.match(log[0]!.prompt, /interrupted .*\(usage_limit: limit hit\)/)
+    assert.ok(!log[0]!.prompt.includes('review the code'))
+    assert.equal(readFileSync(join(sb.outDir, 'prompt.txt'), 'utf8'), original)
+  })
+
+  it('caller-given session that no longer exists → the next attempt starts over with the original prompt', async () => {
+    setup()
+    const original = 'task [[fake:text done]]'
+    mkdirSync(sb.stateDir, { recursive: true })
+    writeFileSync(join(sb.stateDir, 'session-ses-gone.prompt'), '[[fake:resume-missing]]')
+    const r = await runClaude(req(original, { resumeSessionId: 'ses-gone', maxAttempts: 2 }))
+    const log = readLog(sb)
+    assert.equal(log.length, 2)
+    assert.equal(argOf(log[0]!.args, '--resume'), 'ses-gone')
+    assert.ok(!log[1]!.args.includes('--resume'))
+    assert.equal(log[1]!.prompt, original)
     assert.equal(r.ok, true)
   })
 

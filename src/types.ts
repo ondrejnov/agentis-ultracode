@@ -51,12 +51,17 @@ export interface PhaseAgentMeta {
   detail?: string
   /** Labels of agents whose output this agent gets (arrows in the diagram). */
   inputs?: string[]
+  /** Planned model/effort shown in the diagram before the agent starts (informational, not enforced). */
+  model?: string
+  effort?: EffortLevel
 }
 
 export interface PhaseMeta {
   title: string
   detail?: string
+  /** Informational default for the phase's planned agents in the diagram. */
   model?: string
+  effort?: EffortLevel
   agents?: PhaseAgentMeta[]
 }
 
@@ -145,9 +150,12 @@ export interface ClaudeRunRequest {
   maxAttempts?: number
   /**
    * Continue this existing claude session (agentiscode `--resume`) instead of starting a new one; set by the runner
-   * itself when it retries an interrupted attempt.
+   * itself when it retries an interrupted attempt, or by the engine on `ultracode resume` for an agent whose previous run
+   * was interrupted (usage limit, abort) after it had made progress.
    */
   resumeSessionId?: string
+  /** Why the session given in `resumeSessionId` was interrupted (goes into the continue prompt). */
+  resumeReason?: string
   /** claude's own debug log (`--debug-file`); set by the runner per attempt. */
   debugFile?: string
   signal?: AbortSignal
@@ -304,7 +312,8 @@ export type RunEvent =
   | { t: 'log'; ts: string; message: string; workflowPath: string[] }
   | { t: 'workflow_enter'; ts: string; name: string; workflowPath: string[] }
   | { t: 'workflow_exit'; ts: string; name: string; workflowPath: string[] }
-  | { t: 'agent_start'; ts: string; id: number; label: string; phase: string | null; workflowPath: string[]; model?: string; promptPreview: string }
+  /** `resumeSessionId`: on `resume`, the agent continues this interrupted session of an earlier run instead of starting over. */
+  | { t: 'agent_start'; ts: string; id: number; label: string; phase: string | null; workflowPath: string[]; model?: string; effort?: EffortLevel; promptPreview: string; resumeSessionId?: string }
   | { t: 'agent_tool'; ts: string; id: number; tool: string }
   | { t: 'agent_retry'; ts: string; id: number; attempt: number; reason: string; resumeSessionId?: string }
   /**
@@ -312,6 +321,24 @@ export type RunEvent =
    * `onEvent` but not written to events.jsonl (the full stream is in agents/<id>/stream.jsonl).
    */
   | { t: 'agent_event'; ts: string; id: number; label: string; attempt: number; event: Record<string, unknown> }
-  | { t: 'agent_done'; ts: string; id: number; ok: boolean; cached: boolean; durationMs: number; usage: TokenUsage; costUsd: number; toolCalls: number; error?: string }
+  /**
+   * `sessionId`: the agent's claude session (also for cached runs when the journal has it). `resultPreview`: excerpt of
+   * the final result (text or compact JSON, at most 300 characters), only when `ok`. Both optional (older events.jsonl).
+   */
+  | {
+      t: 'agent_done'
+      ts: string
+      id: number
+      ok: boolean
+      cached: boolean
+      durationMs: number
+      usage: TokenUsage
+      costUsd: number
+      toolCalls: number
+      error?: string
+      sessionId?: string
+      resultPreview?: string
+    }
   | { t: 'budget'; ts: string; spentOutputTokens: number; spentUsd: number }
-  | { t: 'run_end'; ts: string; status: RunStatus; durationMs: number; totals: RunTotals; error?: string }
+  /** `agentLimitExceeded` / `usageLimitHit` as in RunSummary (present only when true; optional for older events.jsonl). */
+  | { t: 'run_end'; ts: string; status: RunStatus; durationMs: number; totals: RunTotals; error?: string; agentLimitExceeded?: boolean; usageLimitHit?: boolean }

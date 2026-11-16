@@ -6,7 +6,7 @@
 
 import type { AgentOptions, EffortLevel, JsonSchema } from '../types.ts'
 
-const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+export const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const SCHEMA_TYPES: readonly string[] = ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']
 
 /** Options that exist in Claude Code but are not supported here (reject loudly, don't silently ignore). */

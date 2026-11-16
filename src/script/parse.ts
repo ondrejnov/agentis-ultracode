@@ -13,10 +13,11 @@
 
 import { stripTypeScriptTypes } from 'node:module'
 import { Script } from 'node:vm'
-import type { PhaseAgentMeta, PhaseMeta, WorkflowMeta } from '../types.ts'
+import type { EffortLevel, PhaseAgentMeta, PhaseMeta, WorkflowMeta } from '../types.ts'
 import { LiteralError, nodeToValue, parseLiteral } from './meta-literal.ts'
 import type { LiteralNode } from './meta-literal.ts'
 import { buildLineIndex, lineOfOffset, scanSource } from './scan.ts'
+import { EFFORTS } from './validate.ts'
 
 export interface ScriptDiagnostic {
   level: 'error' | 'warning'
@@ -160,13 +161,13 @@ function validateMeta(
   const phases = byKey.get('phases')
   if (phases) {
     if (phases.value.kind !== 'array') {
-      err('meta.phases must be an array of objects { title, detail?, model? }', phases.value.start)
+      err('meta.phases must be an array of objects { title, detail?, model?, effort? }', phases.value.start)
     } else {
       const list: PhaseMeta[] = []
       const titles = new Set<string>()
       phases.value.items.forEach((item, idx) => {
         if (item.kind !== 'object') {
-          err(`meta.phases[${idx}] must be an object { title, detail?, model? }`, item.start)
+          err(`meta.phases[${idx}] must be an object { title, detail?, model?, effort? }`, item.start)
           return
         }
         const phase: PhaseMeta = { title: '' }
@@ -182,6 +183,9 @@ function validateMeta(
           } else if (p.key === 'detail' || p.key === 'model') {
             if (p.value.kind !== 'string') err(`meta.phases[${idx}].${p.key} must be a string`, p.value.start)
             else phase[p.key] = p.value.value
+          } else if (p.key === 'effort') {
+            const effort = parseEffort(p.value, `meta.phases[${idx}].effort`, err)
+            if (effort) phase.effort = effort
           } else if (p.key === 'agents') {
             phase.agents = parsePhaseAgents(p.value, `meta.phases[${idx}].agents`, err, warn, labelOffsets)
           } else {
@@ -205,7 +209,13 @@ function validateMeta(
   return errors1 > errors0 ? null : out
 }
 
-/** `meta.phases[i].agents` = array of `{ label, detail?, inputs? }`. */
+function parseEffort(node: LiteralNode, path: string, err: (message: string, offset: number) => void): EffortLevel | undefined {
+  if (node.kind === 'string' && EFFORTS.includes(node.value)) return node.value as EffortLevel
+  err(`${path} must be one of: ${EFFORTS.join(', ')}`, node.start)
+  return undefined
+}
+
+/** `meta.phases[i].agents` = array of `{ label, detail?, inputs?, model?, effort? }`. */
 function parsePhaseAgents(
   node: LiteralNode,
   path: string,
@@ -213,7 +223,7 @@ function parsePhaseAgents(
   warn: (message: string, offset: number) => void,
   labelOffsets: Map<string, number>,
 ): PhaseAgentMeta[] {
-  const shape = '{ label, detail?, inputs? }'
+  const shape = '{ label, detail?, inputs?, model?, effort? }'
   if (node.kind !== 'array') {
     err(`${path} must be an array of objects ${shape}`, node.start)
     return []
@@ -229,9 +239,12 @@ function parsePhaseAgents(
       if (p.key === 'label') {
         if (p.value.kind !== 'string' || p.value.value.trim() === '') err(`${path}[${idx}].label must be a non-empty string`, p.value.start)
         else agent.label = p.value.value
-      } else if (p.key === 'detail') {
-        if (p.value.kind !== 'string') err(`${path}[${idx}].detail must be a string`, p.value.start)
-        else agent.detail = p.value.value
+      } else if (p.key === 'detail' || p.key === 'model') {
+        if (p.value.kind !== 'string') err(`${path}[${idx}].${p.key} must be a string`, p.value.start)
+        else agent[p.key] = p.value.value
+      } else if (p.key === 'effort') {
+        const effort = parseEffort(p.value, `${path}[${idx}].effort`, err)
+        if (effort) agent.effort = effort
       } else if (p.key === 'inputs') {
         if (p.value.kind !== 'array' || p.value.items.some((x) => x.kind !== 'string' || x.value === '')) {
           err(`${path}[${idx}].inputs must be an array of agent labels`, p.value.start)

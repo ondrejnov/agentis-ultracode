@@ -104,7 +104,8 @@ export function renderEvent(e: RunEvent, state: RenderState, opts: RenderOptions
       state.agents.set(e.id, { label: e.label, phase: e.phase, workflowPath: e.workflowPath })
       const ind = indentFor(e.workflowPath)
       const model = e.model ? s.dim(`  [${e.model}]`) : ''
-      push(`${ind}  #${e.id} ${s.dim('start  ')} ${e.label}${model}`)
+      const cont = e.resumeSessionId ? s.yellow(`  (continuing interrupted session ${e.resumeSessionId})`) : ''
+      push(`${ind}  #${e.id} ${s.dim('start  ')} ${e.label}${model}${cont}`)
       if (opts.verbose && e.promptPreview) push(s.dim(`${ind}         ${truncate(e.promptPreview, 160)}`))
       break
     }

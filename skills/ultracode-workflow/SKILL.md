@@ -61,8 +61,16 @@ export const meta = {
   description: "Finds flaky tests and proposes fixes",
   whenToUse: "When CI sometimes fails without a code change.",
   phases: [
-    { title: "Scan", detail: "find candidates in the log" },
-    { title: "Fix", detail: "one agent per test" },
+    {
+      title: "Scan",
+      detail: "find candidates in the log",
+      agents: [{ label: "scan", detail: "flaky tests from the CI log", model: "sonnet", effort: "medium" }],
+    },
+    {
+      title: "Fix",
+      detail: "one agent per test",
+      agents: [{ label: "fix", detail: "fixes one test, edits only its file", inputs: ["scan"], model: "opus", effort: "high" }],
+    },
   ],
 };
 
@@ -79,6 +87,8 @@ const scan = await agent<{ tests: Flaky[] }>(
   "In the CI log in the ./ci-logs directory, find the tests that failed and passed after a retry. Do not modify anything. Return their name and file.",
   {
     label: "scan",
+    model: "sonnet",
+    effort: "medium",
     schema: {
       type: "object",
       properties: {
@@ -100,7 +110,7 @@ if (!scan) throw new Error("Scan failed, nothing to fix.");
 const results = await pipeline(scan.tests, (t: Flaky) =>
   agent(
     `Fix the flaky test ${t.test} in file ${t.file}. Edit only this file.`,
-    { label: `fix:${t.test}`, phase: "Fix" },
+    { label: "fix", phase: "Fix", model: "opus", effort: "high" },
   ),
 );
 
@@ -118,6 +128,8 @@ Notes on the skeleton:
 - Only "erasable" TS syntax is allowed: types, `interface`, `type`, `as`, `satisfies`. **Not** `enum`,
   `namespace`, parameter properties in a constructor.
 - `phase()` in meta and in the script must match **exactly** (otherwise a warning).
+- Every agent is declared in `meta.phases[].agents` with `detail`, `model` and `effort` matching its `agent()` call.
+  A repeated call (here `fix` per test) uses one static `label`, so all its runs land in one diagram node.
 
 ## 4. Choosing the shape
 
@@ -153,9 +165,15 @@ and `c = await parallel(b.map(...))`? The middle transformation does not need a 
   function calls, spread, templates with `${}`. `name`: `[A-Za-z0-9][A-Za-z0-9_.-]*`.
 - It must be the first statement of the script (only comments and `/// <reference>` may precede it).
 - Every `phase('X')` and `phase: 'X'` in `agent()` corresponds to a title in `meta.phases`; every title is used somewhere.
-- Optional `phases[i].agents: [{ label, detail?, inputs? }]` declares the agents of a phase for the diagram in Agentis:
-  `label` = the literal `label` of the `agent()` call, `inputs` = labels whose output goes into this agent's prompt.
-  Declare it when the data flow between agents matters to the reader (fan-in reviews, verify-after-implement).
+- `phases[i].agents: [{ label, detail, inputs?, model, effort }]` declares the agents of a phase for the diagram in Agentis.
+  Declare **every** agent the script runs, and give **each** one:
+  - `label` = the literal `label` of the `agent()` call (a repeated call keeps one static label → one node with all runs);
+  - `detail` = a short phrase saying what this agent does/produces (the node subtitle; without it the planned node is
+    just a bare label, e.g. `{ label: 'kritik-uplnost', detail: 'checks the spec covers all findings' }`);
+  - `model` / `effort` = exactly what that `agent()` call passes (shown on planned nodes before the agent starts;
+    phase-level `model`/`effort` is the fallback when all agents of the phase share them);
+  - `inputs` = labels whose output goes into this agent's prompt (arrows in the diagram); omit only for agents with no
+    upstream agent.
 
 ### Schema
 
@@ -308,7 +326,10 @@ and result of a specific agent), `ultracode list` (runs and available workflows)
 Inside an Agentis task (env `AGENTIS_TASK_ID`, `AGENTIS_RUN_ID`, `AGENTIS_ENDPOINT`) every agent also shows up live in the
 task's run as a secondary session titled `[Phase] label #id` — meaningful `label`s pay off there. The workflow itself
 appears there as an "Ultracode" card with a diagram of phases and agents (planned agents from `meta.phases[].agents`
-are visible before they start, arrows come from `inputs`), so `phase()` titles and `label`s are what the user sees.
+are visible before they start with their `detail` and planned `model`/`effort`, arrows come from `inputs`), so
+`phase()` titles, `label`s and agent `detail`s are what the user sees. The card also shows the last 20 `log()` messages,
+each agent run's prompt/result preview with a link to its session, phases/agents that never ran as skipped once the run
+ends, and the `ultracode resume <runId>` command when the run stops on a limit or fails.
 Off with `ULTRACODE_AGENTIS_TELEMETRY=0`.
 
 **Resuming** (after Ctrl+C, a crash, agent failures):
@@ -320,7 +341,8 @@ ultracode run audit-routes --resume audit-1   # script after edits (new code, ol
 
 Resume is content-driven: a completed agent with the **same prompt, schema, model, effort, cwd and tools**
 returns the stored result immediately; everything else runs again. Failed agents are never stored, so they are
-retried on resume. If an upstream agent's output changes, the prompts of downstream agents change and they run
+retried on resume — except an agent interrupted by the usage limit or an abort after it had made progress: resume
+continues its claude session instead of redoing the work. If an upstream agent's output changes, the prompts of downstream agents change and they run
 again — that is intentional. `noCache: true` on a call bypasses the cache.
 
 A cheap trial run without a real model: `ULTRACODE_CLAUDE_BIN=<repo>/test/fixtures/fake-claude.mjs ultracode run …`

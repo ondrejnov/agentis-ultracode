@@ -210,6 +210,62 @@ describe('usage limit', () => {
     }
   })
 
+  test('resume continues the sessions of agents interrupted by the usage limit instead of starting them over', async () => {
+    const p = makeProject()
+    try {
+      const file = p.script()
+      // failed/aborted runs carry their session (the real runner does; the stub only on success)
+      const base = limitRunner()
+      const runner1: typeof base.runner = async (req) => {
+        const r = await base.runner(req)
+        return r.ok ? r : { ...r, sessionId: `sess-${req.prompt}` }
+      }
+      const s1 = await runWorkflow({ workflow: file, cwd: p.cwd, runner: runner1, concurrency: 2 }, scriptDeps(body))
+      assert.equal(s1.usageLimitHit, true)
+      const interrupted = journalOf(s1).filter((j) => j.interrupted === true)
+      // b hit the limit, c was aborted mid-run; d and e never started
+      assert.deepEqual(interrupted.map((j) => [j.label, j.sessionId, j.ok]).sort(), [
+        ['b', 'sess-b', false],
+        ['c', 'sess-c', false],
+      ])
+      assert.match(interrupted.find((j) => j.label === 'b').reason, /^usage_limit: /)
+
+      const stub2 = makeRunner()
+      const s2 = await runWorkflow({ workflow: file, cwd: p.cwd, runner: stub2.runner, resumeRunId: s1.runId }, scriptDeps(body))
+      assert.equal(s2.status, 'completed', s2.error)
+      assert.equal(s2.totals.cachedAgents, 1)
+      const resumedSessions = Object.fromEntries(stub2.calls.map((c) => [c.prompt, c.resumeSessionId ?? null]))
+      assert.deepEqual(resumedSessions, { b: 'sess-b', c: 'sess-c', d: null, e: null, after: null })
+      assert.match(stub2.calls.find((c) => c.prompt === 'b')!.resumeReason ?? '', /usage_limit/)
+      const starts = eventsOf(s2).flatMap((e) => (e.t === 'agent_start' && e.resumeSessionId ? [e] : []))
+      assert.deepEqual(starts.map((e) => e.label).sort(), ['b', 'c'])
+
+      // once completed, a further resume takes them from the cache (the interrupted entries are superseded)
+      const stub3 = makeRunner()
+      const s3 = await runWorkflow({ workflow: file, cwd: p.cwd, runner: stub3.runner, resumeRunId: s1.runId }, scriptDeps(body))
+      assert.equal(s3.status, 'completed', s3.error)
+      assert.equal(stub3.calls.length, 0)
+    } finally {
+      p.cleanup()
+    }
+  })
+
+  test('an interrupted agent without any model turn is not recorded for session resume', async () => {
+    const p = makeProject()
+    try {
+      const base = limitRunner()
+      const runner1: typeof base.runner = async (req) => {
+        const r = await base.runner(req)
+        return r.ok ? r : { ...r, numTurns: 0, sessionId: `sess-${req.prompt}` }
+      }
+      const s1 = await runWorkflow({ workflow: p.script(), cwd: p.cwd, runner: runner1, concurrency: 2 }, scriptDeps(body))
+      assert.equal(s1.usageLimitHit, true)
+      assert.deepEqual(journalOf(s1).filter((j) => j.interrupted).length, 0)
+    } finally {
+      p.cleanup()
+    }
+  })
+
   test('a script that catches USAGE_LIMIT and returns completes, still flagged usageLimitHit', async () => {
     const p = makeProject()
     try {

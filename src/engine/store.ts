@@ -111,6 +111,8 @@ function reconstructFromEvents(cwd: string, runId: string, runDir: string): RunS
     totals: endEv ? normalizeTotals(endEv.totals) : emptyTotals(),
   }
   if (endEv?.error) summary.error = endEv.error
+  if (endEv?.agentLimitExceeded === true) summary.agentLimitExceeded = true
+  if (endEv?.usageLimitHit === true) summary.usageLimitHit = true
   return summary
 }
 

@@ -51,18 +51,18 @@ export const meta = {
   description: 'Find flaky tests',   // required, non-empty, one sentence
   whenToUse: 'When to use the workflow',  // optional
   phases: [                          // optional
-    { title: 'Scan', detail: '…' },  // title required; detail, model, agents optional
+    { title: 'Scan', detail: '…' },  // title required; detail, model, effort, agents optional
     { title: 'Fix', detail: '…', model: 'sonnet', agents: [
-      { label: 'fixer', detail: 'one per test' },        // label required; detail, inputs optional
-      { label: 'verify', inputs: ['fixer'] },            // inputs = labels whose output this agent gets
+      { label: 'fixer', detail: 'one per test', model: 'sonnet', effort: 'medium' },  // label required; detail, inputs, model, effort optional (but always fill detail/model/effort)
+      { label: 'verify', detail: 'confirms the fix', inputs: ['fixer'], model: 'opus', effort: 'high' },  // inputs = labels whose output this agent gets
     ] },
   ],
 }
 
 phase('Scan')
 phase('Fix')
-const fix = await agent('Fix the flaky test …', { label: 'fixer' })
-await agent(`Verify the fix: ${fix}`, { label: 'verify' })
+const fix = await agent('Fix the flaky test …', { label: 'fixer', model: 'sonnet', effort: 'medium' })
+await agent(`Verify the fix: ${fix}`, { label: 'verify', model: 'opus', effort: 'high' })
 ```
 
 | Rule | Consequence when violated |
@@ -76,14 +76,20 @@ await agent(`Verify the fix: ${fix}`, { label: 'verify' })
 | a title in `meta.phases` that the script never uses | warning (not reported if a dynamic `phase(variable)` exists somewhere) |
 | duplicate title in `meta.phases` | warning |
 | `meta.phases[i].agents[j]` without a non-empty `label`, `inputs` not an array of strings | validation error |
+| `effort` (phase or agent) not one of `low`, `medium`, `high`, `xhigh`, `max`; `model` not a string | validation error |
 | the same agent `label` declared twice | warning |
 | `inputs` with a label that is not declared, or `inputs` forming a cycle | warning |
 | a declared agent `label` that no `agent(…, { label: '…' })` literal uses | warning (not reported if a dynamic `label: variable` exists somewhere) |
 
-`meta.phases[i].model` is informational (it is displayed); the actual model is set by `agent({ model })`.
+`meta.phases[i].model`/`effort` and `meta.phases[i].agents[j].model`/`effort` are informational: planned (not yet started)
+nodes in the diagram show them (agent value, else the phase value); the actual model/effort is set by `agent({ model, effort })`
+and once an agent starts, its node shows the real values. Keep both in sync.
 `meta.phases[i].agents` is informational too: it only draws the workflow diagram in Agentis (planned nodes before the agents
 start, arrows from `inputs`). Every run of `agent()` with that `label` is shown in the node; agents not declared get their
-own node at run time. Phases whose agents have no `inputs` between them are joined by a "barrier" arrow.
+own node at run time. A running node also shows live state in the diagram (start time and the last tool the agent called).
+A node is shown as failed when any of its runs failed (a fan-out with one failed run is marked partially failed); each run
+links to the agent's session and previews its prompt and result. Once the run ends, phases that were never entered and
+declared agents that never ran are shown as skipped. Phases whose agents have no `inputs` between them are joined by a "barrier" arrow.
 The workflow name = `meta.name`; the file is looked up by file name (`<name>.workflow.ts`), so keep them identical.
 
 ## 3. `agent(prompt, opts?)`
@@ -204,7 +210,8 @@ c = await parallel(b.map(...))` — the middle transformation does not need a ba
 
 - `phase(title)` — starts a phase; the following `agent()` calls without `opts.phase` are filed under it. The title is
   a non-empty string and should be in `meta.phases`. The phase is per (nested) workflow; a child inherits the parent's phase until it calls `phase()` itself.
-- `log(message)` — a message for the user (stderr + `events.jsonl`). Non-strings are serialized (JSON).
+- `log(message)` — a message for the user (stderr + `events.jsonl`). Non-strings are serialized (JSON). Inside an Agentis task the last 20
+  messages (each cut to 500 characters) are also shown on the workflow card.
 - `console.log/info/debug` = `log`; `console.warn/error` add the prefix `[warn]`/`[error]`.
 
 ## 6. `args`
@@ -281,7 +288,7 @@ Agents above the concurrency limit wait in a queue; a batch of 100 items therefo
 | agent failed after all attempts | `agent()` returns `null`; `totals.failedAgents`++; event `agent_done` with `error` |
 | abort (Ctrl+C, SIGTERM) | agents are killed including their children; the run is `aborted`, exit 130; `agent()` returns `null` |
 | agent limit reached | `agent()` throws error `AGENT_LIMIT`; in `parallel`/`pipeline` it becomes `null`; `agentLimitExceeded: true` |
-| usage/subscription limit exhausted | the run stops: running agents are aborted, waiting ones do not start, this and every later `agent()` throws `USAGE_LIMIT` (`parallel`/`pipeline` rethrow it after their items settle); unless caught, the run is `failed`, exit 1, `usageLimitHit: true`, and the error says to run `ultracode resume <runId>` after the limit resets (finished agents come from the journal) |
+| usage/subscription limit exhausted | the run stops: running agents are aborted, waiting ones do not start, this and every later `agent()` throws `USAGE_LIMIT` (`parallel`/`pipeline` rethrow it after their items settle); unless caught, the run is `failed`, exit 1, `usageLimitHit: true`, and the error says to run `ultracode resume <runId>` after the limit resets (finished agents come from the journal, interrupted ones continue their session) |
 | exception in the script | run `failed`, exit 1, `error` in `run.json`; completed agents are in the journal for resume |
 | `DeterminismError` | same as an exception in the script |
 | script waits on a Promise that is never resolved | error "Script stalled" |
@@ -305,7 +312,12 @@ in the schema. Consequences:
 - Call key = `sha256(prompt, schema, model, effort, cwd, tools, disallowedTools, systemPrompt)` + the sequence number of
   the same key within the run. `label`, `phase`, `stallMs`, `timeoutMs`, `maxUsd` are not part of the key; model and effort
   are the effective values (including `--model`/`--effort`).
-- Only **successful agents** are written to the journal. Failed ones are run again on resume.
+- Only **successful agents** are written to the journal as results. Failed ones are run again on resume.
+- Exception: an agent **interrupted** by an exhausted usage limit or an abort (Ctrl+C, or aborted because another agent
+  hit the limit) after at least one model turn gets an `interrupted` journal line with its claude session. On resume the
+  same call (same key + sequence number) **continues that session** (`--resume <session>` with a "finish the interrupted
+  task" prompt) instead of starting over; `agent_start` then carries `resumeSessionId`. If the session cannot be
+  continued (transcript gone), the agent starts over with the original prompt. `noCache: true` disables this too.
 - Resume: an identical call → stored result (event `agent_done` with `cached: true`); otherwise it runs live.
   It is robust against a different completion order in `parallel`. If an upstream agent's result changes, the
   prompts of downstream agents change and they are run again.

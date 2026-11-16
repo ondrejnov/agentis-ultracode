@@ -1,15 +1,23 @@
 /**
  * Reports the workflow itself (not its agents) into the Agentis run transcript: a snapshot of the run state
- * (name, status, phases, agent counts, cost, diagram) sent via JSON-RPC `run.ultracode_event`. Agentis keeps one transcript
+ * (name, status, phases, agent counts, cost, stop reason, recent logs, diagram) sent via JSON-RPC `run.ultracode_event`. Agentis keeps one transcript
  * item per ultracode run id and overwrites it with each snapshot, so resends and resume are idempotent.
  *
  * Endpoint and token come from the same env as agentiscode (`AGENTIS_ENDPOINT`, `AGENTIS_API_TOKEN` / `AGENTIS_TOKEN`).
  * Failures never affect the run; they are reported once via `onError`.
  */
 import type { AgentisTelemetryTarget, PhaseAgentMeta, RunEvent, RunStatus } from '../types.ts'
-import { buildDiagram, type Diagram, type DiagramAgentRun } from './diagram.ts'
+import { buildDiagram, clipText, DIAGRAM_MAX_TEXT, type Diagram, type DiagramAgentRun } from './diagram.ts'
 
-export type AgentisPhaseStatus = 'pending' | 'running' | 'done'
+/** `skipped` = never entered and the run has already ended (never while it is running). */
+export type AgentisPhaseStatus = 'pending' | 'running' | 'done' | 'skipped'
+
+/** `usage_limit` = the account usage limit was exhausted (wins over `agent_limit` = `--max-agents` was reached). */
+export type AgentisStopReason = 'usage_limit' | 'agent_limit'
+
+/** How many of the latest script `log()` messages the state carries, and their max length. */
+export const AGENTIS_MAX_LOGS = 20
+export const AGENTIS_MAX_LOG_CHARS = 500
 
 export interface AgentisWorkflowState {
   ultracode_run_id: string
@@ -25,6 +33,12 @@ export interface AgentisWorkflowState {
   agents: { started: number; running: number; done: number; failed: number; cached: number }
   cost_usd: number
   error: string | null
+  /** Why the run stopped early; null while running and for ordinary ends. */
+  stop_reason: AgentisStopReason | null
+  /** `ultracode resume <ultracode_run_id>` when `stop_reason` is set or the run failed/was aborted; otherwise null. */
+  resume_command: string | null
+  /** The last AGENTIS_MAX_LOGS messages of the script's `log()`, oldest first, each cut to AGENTIS_MAX_LOG_CHARS. */
+  logs: Array<{ ts: string; message: string }>
   /** Workflow diagram (generic JSON language, see diagram.ts) rendered by Agentis. */
   diagram: Diagram
 }
@@ -39,7 +53,7 @@ export interface AgentisReporterOptions {
   endpoint: string
   token?: string
   fetchImpl?: typeof fetch
-  /** Minimal gap between two snapshots caused by agent events (phase/start/end are sent immediately). */
+  /** Minimal gap between two snapshots caused by agent and log events (phase/start/end are sent immediately). */
   minIntervalMs?: number
   timeoutMs?: number
   onError?: (message: string) => void
@@ -65,6 +79,8 @@ export function normalizeAgentisEndpoint(endpoint: string): string {
 interface PhaseState {
   title: string
   detail: string | undefined
+  model: string | undefined
+  effort: string | undefined
   declared: PhaseAgentMeta[]
   seen: boolean
   agents: number
@@ -81,6 +97,7 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
   let state: AgentisWorkflowState | null = null
   const phases = new Map<string, PhaseState>()
   const runs = new Map<number, DiagramAgentRun>()
+  let logs: Array<{ ts: string; message: string }> = []
 
   let dirty = false
   let sending: Promise<void> | null = null
@@ -91,7 +108,7 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
   const phaseOf = (title: string): PhaseState => {
     let p = phases.get(title)
     if (!p) {
-      p = { title, detail: undefined, declared: [], seen: false, agents: 0, failed: 0, running: 0 }
+      p = { title, detail: undefined, model: undefined, effort: undefined, declared: [], seen: false, agents: 0, failed: 0, running: 0 }
       phases.set(title, p)
     }
     return p
@@ -101,7 +118,7 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
     const s = state!
     const running = s.status === 'running'
     const statusOf = (p: PhaseState): AgentisPhaseStatus =>
-      !p.seen ? 'pending' : running && (p.title === s.current_phase || p.running > 0) ? 'running' : 'done'
+      !p.seen ? (running ? 'pending' : 'skipped') : running && (p.title === s.current_phase || p.running > 0) ? 'running' : 'done'
     s.phases = [...phases.values()].map((p) => ({
       title: p.title,
       ...(p.detail ? { detail: p.detail } : {}),
@@ -110,10 +127,18 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
       failed: p.failed,
     }))
     const diagram = buildDiagram({
-      phases: [...phases.values()].map((p) => ({ title: p.title, detail: p.detail, status: statusOf(p), agents: p.declared })),
+      phases: [...phases.values()].map((p) => ({
+        title: p.title,
+        ...(p.detail ? { detail: p.detail } : {}),
+        ...(p.model ? { model: p.model } : {}),
+        ...(p.effort ? { effort: p.effort } : {}),
+        status: statusOf(p),
+        agents: p.declared,
+      })),
       runs: [...runs.values()],
+      ended: !running,
     })
-    return { ...s, agents: { ...s.agents }, phases: s.phases, diagram }
+    return { ...s, agents: { ...s.agents }, phases: s.phases, logs: logs.slice(), diagram }
   }
 
   const post = async (payload: AgentisWorkflowState): Promise<void> => {
@@ -182,6 +207,8 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
       for (const p of e.phases) {
         const phase = phaseOf(p.title)
         phase.detail = p.detail
+        phase.model = p.model
+        phase.effort = p.effort
         phase.declared = p.agents ?? []
       }
       state = {
@@ -198,13 +225,23 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
         agents: { started: 0, running: 0, done: 0, failed: 0, cached: 0 },
         cost_usd: 0,
         error: null,
+        stop_reason: null,
+        resume_command: null,
+        logs: [],
         diagram: { version: 1, groups: [], nodes: [], edges: [] },
       }
+      logs = []
       void schedule(true)
       return
     }
     if (!state) return
     switch (e.t) {
+      case 'log': {
+        logs.push({ ts: e.ts, message: clipText(String(e.message), AGENTIS_MAX_LOG_CHARS) })
+        if (logs.length > AGENTIS_MAX_LOGS) logs = logs.slice(-AGENTIS_MAX_LOGS)
+        void schedule(false)
+        return
+      }
       case 'phase': {
         phaseOf(e.title).seen = true
         state.current_phase = e.title
@@ -217,12 +254,15 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
           label: e.label,
           phase: e.phase,
           ...(e.model ? { model: e.model } : {}),
+          ...(e.effort ? { effort: e.effort } : {}),
           status: 'running',
           cached: false,
           attempts: 1,
           duration_ms: null,
           cost_usd: 0,
           error: null,
+          started_at: e.ts,
+          ...(e.promptPreview ? { prompt: clipText(e.promptPreview, DIAGRAM_MAX_TEXT) } : {}),
         })
         state.agents.started++
         state.agents.running++
@@ -233,6 +273,22 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
           p.running++
         }
         void schedule(false)
+        return
+      }
+      case 'agent_tool': {
+        const run = runs.get(e.id)
+        if (run) run.activity = e.tool
+        void schedule(false)
+        return
+      }
+      case 'agent_event': {
+        // the agent's session is known long before it finishes: link it right away
+        const sessionId = e.event.type === 'session' ? e.event.session_id : undefined
+        const run = runs.get(e.id)
+        if (run && typeof sessionId === 'string' && sessionId && run.session_id !== sessionId) {
+          run.session_id = sessionId
+          void schedule(false)
+        }
         return
       }
       case 'agent_retry': {
@@ -254,6 +310,9 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
           run.duration_ms = e.durationMs
           run.cost_usd = e.costUsd
           run.error = e.error ?? null
+          if (e.sessionId) run.session_id = e.sessionId
+          if (e.ok && e.resultPreview !== undefined) run.result = clipText(e.resultPreview, DIAGRAM_MAX_TEXT)
+          delete run.activity
         }
         if (run?.phase) {
           const p = phaseOf(run.phase)
@@ -270,6 +329,9 @@ export function createAgentisReporter(target: AgentisTelemetryTarget, opts: Agen
         state.cost_usd = e.totals.costUsd
         state.agents.running = 0
         state.error = e.error ?? null
+        state.stop_reason = e.usageLimitHit ? 'usage_limit' : e.agentLimitExceeded ? 'agent_limit' : null
+        state.resume_command =
+          state.stop_reason !== null || e.status === 'failed' || e.status === 'aborted' ? `ultracode resume ${state.ultracode_run_id}` : null
         for (const run of runs.values()) if (run.status === 'running') run.status = 'aborted'
         void schedule(true)
         return

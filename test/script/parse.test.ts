@@ -425,6 +425,20 @@ describe('parseScript: meta.phases[].agents', () => {
     assert.deepEqual(r.diagnostics, [])
   })
 
+  it('parses planned model/effort on agents and phases', () => {
+    const src = withAgents("{ label: 'fix', model: 'opus', effort: 'high' }").replace("{ title: 'B',", "{ title: 'B', model: 'sonnet', effort: 'low',")
+    const r = parseScript(src, 'x.ts')
+    assert.equal(r.ok, true)
+    assert.deepEqual(r.meta?.phases?.[1], { title: 'B', model: 'sonnet', effort: 'low', agents: [{ label: 'fix', model: 'opus', effort: 'high' }] })
+    assert.deepEqual(r.diagnostics, [])
+  })
+
+  it('rejects invalid planned model/effort', () => {
+    assert.ok(hasError(withAgents("{ label: 'fix', effort: 'huge' }"), /agents\[0\]\.effort must be one of: low, medium, high, xhigh, max/))
+    assert.ok(hasError(withAgents("{ label: 'fix', model: 1 }"), /agents\[0\]\.model must be a string/))
+    assert.ok(hasError(withAgents("{ label: 'fix' }").replace("{ title: 'B',", "{ title: 'B', effort: 2,"), /phases\[1\]\.effort must be one of/))
+  })
+
   it('rejects an agent without label and invalid inputs', () => {
     assert.ok(hasError(withAgents("{ detail: 'x' }"), /agents\[0\]\.label is required/))
     assert.ok(hasError(withAgents("{ label: 'fix', inputs: 'scan' }"), /inputs must be an array of agent labels/))

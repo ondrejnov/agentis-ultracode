@@ -30,13 +30,18 @@ interface WorkflowAgentMeta {
   detail?: string
   /** Labels of agents whose output this agent gets (arrows in the diagram). */
   inputs?: string[]
+  /** Planned model/effort shown on the node before the agent starts (informational; the real ones come from `agent()`). */
+  model?: string
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 }
 
 interface WorkflowPhaseMeta {
   /** Must exactly match the title in `phase('…')`. */
   title: string
   detail?: string
+  /** Informational default model/effort for this phase's planned agents in the diagram. */
   model?: string
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   agents?: WorkflowAgentMeta[]
 }
 

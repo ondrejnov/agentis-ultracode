@@ -56,7 +56,11 @@ export function computeCallKey(input: CallKeyInput): string {
   return createHash('sha256').update(canonical).digest('hex')
 }
 
-/** One line of `journal.jsonl`. Only successful results (`ok: true`) are written. */
+/**
+ * One line of `journal.jsonl`: a successful result (`ok: true`, returned from the cache on resume). Failed agents are not
+ * journaled, except an agent INTERRUPTED (usage limit, abort) after it had made progress: `ok: false, interrupted: true`
+ * with its `sessionId`, so that resume continues that session instead of starting over (see {@link InterruptedEntry}).
+ */
 export interface JournalEntry {
   key: string
   /** Sequence number of the same key within the run (from 0). */
@@ -75,20 +79,47 @@ export interface JournalEntry {
   toolCalls?: number
 }
 
+/** Journal line of an agent interrupted after it had made progress; resume continues its session. */
+export interface InterruptedEntry {
+  key: string
+  seq: number
+  ok: false
+  interrupted: true
+  label: string
+  /** Claude session to continue (`--resume`). */
+  sessionId: string
+  /** Why it was interrupted (error kind + message). */
+  reason: string
+  usage: TokenUsage
+  costUsd: number
+  ts: string
+  id?: number
+  durationMs?: number
+  toolCalls?: number
+  numTurns?: number
+}
+
 function entryId(key: string, seq: number): string {
   return `${key}#${seq}`
 }
 
 /** Parses the contents of journal.jsonl; corrupt/truncated lines (e.g. after a killed process) are silently skipped. */
 export function parseJournal(text: string): JournalEntry[] {
-  const out: JournalEntry[] = []
+  return parseJournalLines(text).filter((e): e is JournalEntry => e.ok === true)
+}
+
+/** Successful and interrupted entries in file order; anything else (corrupt lines, unknown shapes) is skipped. */
+export function parseJournalLines(text: string): Array<JournalEntry | InterruptedEntry> {
+  const out: Array<JournalEntry | InterruptedEntry> = []
   for (const raw of text.split('\n')) {
     const line = raw.trim()
     if (!line) continue
     try {
-      const e = JSON.parse(line) as Partial<JournalEntry> | null
-      if (e && typeof e === 'object' && typeof e.key === 'string' && Number.isInteger(e.seq) && e.ok === true && 'result' in e) {
-        out.push(e as JournalEntry)
+      const e = JSON.parse(line) as Record<string, unknown> | null
+      if (!e || typeof e !== 'object' || typeof e.key !== 'string' || !Number.isInteger(e.seq)) continue
+      if (e.ok === true && 'result' in e) out.push(e as unknown as JournalEntry)
+      else if (e.ok === false && e.interrupted === true && typeof e.sessionId === 'string' && e.sessionId) {
+        out.push(e as unknown as InterruptedEntry)
       }
     } catch {
       // ignore a corrupt line
@@ -97,17 +128,29 @@ export function parseJournal(text: string): JournalEntry[] {
   return out
 }
 
-/** Loaded journal of the original run, for lookup on resume. A later entry with the same key+seq overwrites an earlier one. */
+/**
+ * Loaded journal of the original run, for lookup on resume. A later entry with the same key+seq overwrites an earlier one;
+ * a successful result also discards an interrupted entry of the same call written before it.
+ */
 export class JournalCache {
   private readonly entries = new Map<string, JournalEntry>()
+  private readonly interruptedEntries = new Map<string, InterruptedEntry>()
 
-  constructor(entries: JournalEntry[] = []) {
-    for (const e of entries) this.entries.set(entryId(e.key, e.seq), e)
+  constructor(entries: Array<JournalEntry | InterruptedEntry> = []) {
+    for (const e of entries) {
+      const id = entryId(e.key, e.seq)
+      if (e.ok === true) {
+        this.entries.set(id, e)
+        this.interruptedEntries.delete(id)
+      } else if (!this.entries.has(id)) {
+        this.interruptedEntries.set(id, e as InterruptedEntry)
+      }
+    }
   }
 
   static async load(path: string): Promise<JournalCache> {
     try {
-      return new JournalCache(parseJournal(await readFile(path, 'utf8')))
+      return new JournalCache(parseJournalLines(await readFile(path, 'utf8')))
     } catch {
       return new JournalCache()
     }
@@ -115,6 +158,11 @@ export class JournalCache {
 
   lookup(key: string, seq: number): JournalEntry | undefined {
     return this.entries.get(entryId(key, seq))
+  }
+
+  /** Interrupted (not completed) run of this call whose session resume can continue. */
+  lookupInterrupted(key: string, seq: number): InterruptedEntry | undefined {
+    return this.interruptedEntries.get(entryId(key, seq))
   }
 
   get size(): number {

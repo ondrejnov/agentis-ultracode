@@ -326,9 +326,14 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
   let schemaRetries = 0
   let attempt = 0
   let last: Outcome | null = null
-  /** Session the next attempt continues (set after an interrupted attempt that made progress). */
-  let resumeSessionId: string | undefined
-  let resumeReason = ''
+  /**
+   * Session the next attempt continues: set after an interrupted attempt that made progress, or given by the caller
+   * (`req.resumeSessionId`, an agent interrupted in an earlier run of the workflow).
+   */
+  let resumeSessionId: string | undefined = req.resumeSessionId?.trim() || undefined
+  let resumeReason = resumeSessionId ? req.resumeReason?.trim() || 'interrupted in an earlier run' : ''
+  /** The first attempt continues a session handed over by the caller (it may no longer exist on disk). */
+  let callerResume = resumeSessionId !== undefined
 
   while (attempt < maxAttempts) {
     if (req.signal?.aborted) {
@@ -346,7 +351,8 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
     const args = buildClaudeArgs({
       ...req,
       maxBudgetUsd: budgetLeft,
-      ...(resumeSessionId ? { resumeSessionId } : {}),
+      // explicit, so that the caller's `req.resumeSessionId` does not leak into a fresh restart
+      resumeSessionId,
       ...(claudeDebugEnabled() ? { debugFile: join(req.outDir, DEBUG_FILE) } : {}),
     })
 
@@ -376,6 +382,10 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
       return finish(false, attempt, outcome, { kind: 'aborted', message: 'Agent run was aborted.' })
     }
     let retryable = outcome.retryable
+    // The caller's session could not be continued at all (e.g. the transcript is gone): start over with the original prompt.
+    const callerResumeFailed = callerResume && outcome.numTurns === 0 && err.kind !== 'usage_limit'
+    callerResume = false
+    if (callerResumeFailed) retryable = true
     if (err.kind === 'schema' && retryable) {
       // Schema: claude already enforces StructuredOutput internally (several rounds). If the output is still missing after that,
       // it is mostly deterministic (contradictory/unsatisfiable schema), hence at most 1 more attempt.

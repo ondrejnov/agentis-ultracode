@@ -46,7 +46,7 @@ import {
 } from '../types.ts'
 import { findWorkflow, looksLikePath } from './discovery.ts'
 import { JsonlAppender, StateFileWriter, ensureTrailingNewline, writeFileAtomic } from './io.ts'
-import { JournalCache, computeCallKey, type JournalEntry } from './journal.ts'
+import { JournalCache, computeCallKey, type InterruptedEntry, type JournalEntry } from './journal.ts'
 import { currentLockHolder, lockHolderAlive, type LockHolder } from './proc.ts'
 import { Semaphore } from './semaphore.ts'
 import { emptyTotals, isSafeRunId, readEvents, runDirOf, runsRoot } from './store.ts'
@@ -172,6 +172,19 @@ function deriveLabel(prompt: string): string {
 function previewOf(prompt: string): string {
   const flat = prompt.replace(/\s+/g, ' ').trim()
   return flat.length > 200 ? flat.slice(0, 197) + '...' : flat
+}
+
+/** Excerpt of an agent result for the Agentis diagram: text, or compact JSON of a structured output; at most 300 characters. */
+function resultPreviewOf(value: unknown): string | undefined {
+  let text: string | undefined
+  try {
+    text = typeof value === 'string' ? value : JSON.stringify(value)
+  } catch {
+    return undefined
+  }
+  if (text === undefined) return undefined
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat
 }
 
 function isDirectory(path: string): boolean {
@@ -498,10 +511,14 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
     safeCallback(e)
     reporter?.onEvent(e)
   }
-  /** Only to the listener (high-volume agent log; the agent's own stream.jsonl keeps it on disk). */
+  /**
+   * Not to events.jsonl (high-volume agent log; the agent's own stream.jsonl keeps it on disk) — only to the listener
+   * and the Agentis reporter (which picks the agent's session id from it while the agent is still running).
+   */
   const emitLive = (e: RunEvent): void => {
-    if (closed || !opts.onEvent) return
-    safeCallback(e)
+    if (closed) return
+    if (opts.onEvent) safeCallback(e)
+    reporter?.onEvent(e)
   }
 
   const currentSummary = (): RunSummary => {
@@ -650,7 +667,7 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
       const hit = cache.lookup(key, seq)
       if (hit) {
         const id = ++agentSeq
-        emit({ t: 'agent_start', ts: nowIso(), id, label, phase, workflowPath: call.workflowPath, ...(model !== undefined ? { model } : {}), promptPreview: previewOf(prompt) })
+        emit({ t: 'agent_start', ts: nowIso(), id, label, phase, workflowPath: call.workflowPath, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}), promptPreview: previewOf(prompt) })
         const hitUsage = sanitizeUsage(hit.usage)
         const hitCost = num(hit.costUsd)
         totals.agents++
@@ -661,7 +678,20 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
         spentTokens += hitUsage.outputTokens
         spentUsd += hitCost
         publishBudget()
-        emit({ t: 'agent_done', ts: nowIso(), id, ok: true, cached: true, durationMs: 0, usage: hitUsage, costUsd: hitCost, toolCalls: num(hit.toolCalls) })
+        const hitPreview = resultPreviewOf(hit.result)
+        emit({
+          t: 'agent_done',
+          ts: nowIso(),
+          id,
+          ok: true,
+          cached: true,
+          durationMs: 0,
+          usage: hitUsage,
+          costUsd: hitCost,
+          toolCalls: num(hit.toolCalls),
+          ...(typeof hit.sessionId === 'string' && hit.sessionId ? { sessionId: hit.sessionId } : {}),
+          ...(hitPreview !== undefined ? { resultPreview: hitPreview } : {}),
+        })
         void runJson.request()
         return hit.result
       }
@@ -679,10 +709,22 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
       if (runSignal.aborted) return null
       if (usageLimitHit) throw usageLimitError()
 
-      // (4) start the agent
+      // (4) start the agent; on resume, an agent interrupted in an earlier run (usage limit, abort) continues its session
       const id = ++agentSeq
+      const interrupted = resumed && !aopts.noCache ? cache.lookupInterrupted(key, seq) : undefined
 
-      emit({ t: 'agent_start', ts: nowIso(), id, label, phase, workflowPath: call.workflowPath, ...(model !== undefined ? { model } : {}), promptPreview: previewOf(prompt) })
+      emit({
+        t: 'agent_start',
+        ts: nowIso(),
+        id,
+        label,
+        phase,
+        workflowPath: call.workflowPath,
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        promptPreview: previewOf(prompt),
+        ...(interrupted ? { resumeSessionId: interrupted.sessionId } : {}),
+      })
       const req: ClaudeRunRequest = {
         prompt,
         cwd: agentCwd,
@@ -709,6 +751,10 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
       }
       if (model !== undefined) req.model = model
       if (effort !== undefined) req.effort = effort
+      if (interrupted) {
+        req.resumeSessionId = interrupted.sessionId
+        req.resumeReason = interrupted.reason
+      }
       if (aopts.schema !== undefined) req.schema = aopts.schema
       if (aopts.systemPrompt !== undefined) req.appendSystemPrompt = aopts.systemPrompt
       if (aopts.tools !== undefined) req.allowedTools = aopts.tools
@@ -781,6 +827,31 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
         }
         if (r.sessionId !== undefined) entry.sessionId = r.sessionId
         await journalWriter.append(entry)
+      } else if (
+        !aopts.noCache &&
+        (r.error?.kind === 'usage_limit' || r.error?.kind === 'aborted') &&
+        typeof r.sessionId === 'string' &&
+        r.sessionId &&
+        num(r.numTurns) > 0
+      ) {
+        // interrupted after making progress: resume continues this session instead of redoing the work
+        const entry: InterruptedEntry = {
+          key,
+          seq,
+          ok: false,
+          interrupted: true,
+          label,
+          sessionId: r.sessionId,
+          reason: `${r.error.kind}: ${r.error.message}`.slice(0, 300),
+          usage,
+          costUsd,
+          ts: nowIso(),
+          id,
+          durationMs: num(r.durationMs),
+          toolCalls,
+          numTurns: num(r.numTurns),
+        }
+        await journalWriter.append(entry)
       }
       totals.agents++
       if (!ok) totals.failedAgents++
@@ -790,6 +861,7 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
       spentTokens += usage.outputTokens
       spentUsd += costUsd
 
+      const preview = ok ? resultPreviewOf(value) : undefined
       emit({
         t: 'agent_done',
         ts: nowIso(),
@@ -801,6 +873,8 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
         costUsd,
         toolCalls,
         ...(errorText !== undefined ? { error: errorText } : {}),
+        ...(typeof r.sessionId === 'string' && r.sessionId ? { sessionId: r.sessionId } : {}),
+        ...(preview !== undefined ? { resultPreview: preview } : {}),
       })
       publishBudget()
       void runJson.request()
@@ -948,7 +1022,16 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
       onWriteError('result.json')(err)
     }
   }
-  emit({ t: 'run_end', ts: endedAt, status, durationMs, totals: cloneTotals(totals), ...(runError !== undefined ? { error: runError } : {}) })
+  emit({
+    t: 'run_end',
+    ts: endedAt,
+    status,
+    durationMs,
+    totals: cloneTotals(totals),
+    ...(runError !== undefined ? { error: runError } : {}),
+    ...(agentLimitExceeded ? { agentLimitExceeded: true } : {}),
+    ...(usageLimitHit ? { usageLimitHit: true } : {}),
+  })
   closed = true
   await reporter?.flush()
   await events.flush()

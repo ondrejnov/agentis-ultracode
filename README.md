@@ -113,8 +113,8 @@ Claude pak podle skillu [`ultracode-workflow`](skills/ultracode-workflow/SKILL.m
 
 > [!IMPORTANT]
 > Běh trvá minuty až hodiny a musí běžet na popředí. Agent, který workflow spustil na pozadí a ukončil svůj
-> tah, už výsledek nikdy nepřečte. Běh také neukončuj kvůli „pokračování přes resume“: do journalu se
-> ukládají jen dokončení agenti a práce rozpracovaných se ztratí.
+> tah, už výsledek nikdy nepřečte. Běh také neukončuj kvůli „pokračování přes resume“: z journalu se vrací jen
+> dokončení agenti, rozpracovaní pokračují ve své session jen tehdy, když stihli zapsat záznam o přerušení.
 
 ## Jak vypadá skript
 
@@ -224,7 +224,10 @@ když další krok opravdu potřebuje všechny výsledky pohromadě, například
 
 **Resume pracuje podle obsahu.** Výsledek každého dokončeného agenta se zapíše do `journal.jsonl`. Při
 `resume` se agent se stejným promptem, schématem, modelem, effortem, `cwd` a nástroji nespustí znovu a vrátí
-uložený výsledek. Selhaní agenti se neukládají, takže se zopakují. Skript lze mezi běhy i upravit:
+uložený výsledek. Selhaní agenti se neukládají, takže se zopakují. Výjimkou je agent, kterého přerušil
+vyčerpaný usage limit nebo zrušení běhu (Ctrl+C) poté, co už udělal aspoň jeden tah modelu: journal si uloží jeho
+claude session a `resume` v ní pokračuje (`--resume <session>` s výzvou dokončit rozdělanou práci) místo začátku
+od nuly. Pokud session už neexistuje, agent začne znovu s původním promptem. Skript lze mezi běhy i upravit:
 `ultracode run <jméno> --resume <runId>` použije nový kód a staré výsledky.
 
 **Skript musí být deterministický.** Kvůli resume vyhazují `Date.now()`, `Math.random()` a `new Date()` bez
@@ -237,7 +240,7 @@ zvyš limit a pokračuj přes `resume`.
 („You've hit your limit · resets …“), runtime běžící agenty přeruší, čekající už nespustí a toto i každé další
 `agent()` vyhodí chybu s kódem `USAGE_LIMIT` (ani `parallel`/`pipeline` ji nepřevedou na `null`). Běh skončí jako
 `failed` s `usageLimitHit: true` a chybou s návodem; po resetu limitu pokračuj přes `ultracode resume <runId>`,
-dokončení agenti se vezmou z journalu. Běžný rate limit (HTTP 429/529) se dál opakuje s delší pauzou.
+dokončení agenti se vezmou z journalu a přerušení pokračují ve své session. Běžný rate limit (HTTP 429/529) se dál opakuje s delší pauzou.
 
 ## API skriptu
 
@@ -324,7 +327,8 @@ z `$ULTRACODE_WORKFLOWS_DIR`.
 S `--json` je stdout proud JSON Lines. Každý řádek je objekt s polem `t`:
 
 - události běhu shodné s `events.jsonl`: `run_start`, `phase`, `log`, `workflow_enter` / `workflow_exit`,
-  `agent_start`, `agent_tool`, `agent_retry`, `agent_done`, `budget`, `run_end`;
+  `agent_start`, `agent_tool`, `agent_retry`, `agent_done` (volitelně `sessionId` a `resultPreview` – výňatek výsledku,
+  nejvýš 300 znaků), `budget`, `run_end` (volitelně `agentLimitExceeded` / `usageLimitHit`);
 - `agent_event` (`{t, ts, id, label, attempt, event}`) je jedna událost z logu agenta ve formátu
   `agentiscode --json`. Pole `id` odpovídá `agent_start.id`. Tyto události se nezapisují do `events.jsonl`,
   na disku jsou v `agents/<id>/stream.jsonl`;
@@ -344,11 +348,20 @@ srozumitelné `label`. Vypnutí: `ULTRACODE_AGENTIS_TELEMETRY=0`. Vyžaduje `age
 `--session-title` a `--parent-session-id`.
 
 Samotné workflow se do přepisu zapisuje také: ultracode průběžně posílá snapshot stavu (název, stav, fáze
-s počty agentů, cena, chyba) přes JSON-RPC `run.ultracode_event` (token z `AGENTIS_API_TOKEN` / `AGENTIS_TOKEN`).
+s počty agentů, cena, chyba, posledních 20 zpráv `log()` v poli `logs`) přes JSON-RPC `run.ultracode_event` (token z `AGENTIS_API_TOKEN` / `AGENTIS_TOKEN`).
 Agentis z něj vykreslí kartu „Ultracode“ v session orchestrátoru nad jeho agenty; resume aktualizuje tutéž kartu.
 Součástí snapshotu je `diagram` – obecný JSON (skupiny = fáze, uzly = agenti, hrany), který karta vykreslí jako
-diagram. Plánované agenty a šipky mezi nimi lze deklarovat v `meta.phases[].agents: [{ label, detail?, inputs? }]`
-(`inputs` = labely agentů, jejichž výstup agent dostává); kontrakt je v `src/engine/diagram.ts`.
+diagram. Plánované agenty a šipky mezi nimi lze deklarovat v `meta.phases[].agents: [{ label, detail?, inputs?, model?, effort? }]`
+(`inputs` = labely agentů, jejichž výstup agent dostává; `model`/`effort` se zobrazí u ještě nespuštěných uzlů, záložně
+z `meta.phases[].model`/`effort`, po startu agenta skutečné hodnoty); kontrakt je v `src/engine/diagram.ts`.
+Běžící uzel navíc nese `started_at` (ISO čas startu) a `activity` (název posledního nástroje, který agent zavolal), aby
+diagram ukázal živý stav; u neběžících uzlů tato pole chybí. Stav uzlu se běhy je `running`, když některý běh běží,
+jinak `failed`, když některý selhal (i když poslední doběhl), jinak `aborted`, jinak `done`; `counts` počítá všechny jeho
+běhy (`running`/`done`/`failed`/`aborted`). Každý běh (`items[]`) nese `session_id` agenta (odkaz na jeho vedlejší session,
+známý už během běhu) a posledních 30 běhů uzlu i `prompt` (náhled promptu) a `result` (výňatek výsledku úspěšného běhu),
+obojí nejvýš 300 znaků. Po skončení běhu mají fáze, do kterých se nevstoupilo, a uzly bez běhu stav `skipped`.
+Když se běh zastaví předčasně, snapshot nese `stop_reason` (`usage_limit` = vyčerpaný limit účtu, `agent_limit` =
+dosažen `--max-agents`) a u něj i u stavu `failed`/`aborted` `resume_command` (`ultracode resume <runId>`).
 
 ## Záznam běhu
 
@@ -361,6 +374,7 @@ args.json        vstup
 options.json     volby běhu (model, effort, limity), které zdědí `resume`
 events.jsonl     události běhu (append-only)
 journal.jsonl    jeden řádek za dokončeného agenta: klíč, výsledek, tokeny, cena; zdroj cache pro resume
+                 (+ řádky `interrupted` se session agentů přerušených usage limitem / zrušením, resume v ní pokračuje)
 result.json      návratová hodnota skriptu (jen u dokončeného běhu)
 .lock            zámek proti souběžnému `resume` (jen za běhu)
 agents/<n>/      prompt.txt, stream.jsonl, stderr.txt, result.json (n = pořadí startu)
