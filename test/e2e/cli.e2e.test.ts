@@ -46,7 +46,7 @@ function makeSandbox(): Sandbox {
     state,
     env: {
       ...process.env,
-      ULTRACODE_CLAUDE_BIN: FAKE,
+      ULTRACODE_AGENT_BIN: FAKE,
       FAKE_CLAUDE_LOG: log,
       FAKE_CLAUDE_STATE_DIR: state,
       ULTRACODE_RETRY_BACKOFF_MS: '5',

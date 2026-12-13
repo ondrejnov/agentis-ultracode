@@ -129,7 +129,9 @@ Notes on the skeleton:
   `namespace`, parameter properties in a constructor.
 - `phase()` in meta and in the script must match **exactly** (otherwise a warning).
 - Every agent is declared in `meta.phases[].agents` with `detail`, `model` and `effort` matching its `agent()` call.
-  A repeated call (here `fix` per test) uses one static `label`, so all its runs land in one diagram node.
+  A repeated call (here `fix` per test) uses one static `label`, so all its runs land in one diagram node. When the
+  fan-out is small and fixed (partitions, modules, angles — roughly up to 20) and the user should see each agent as its own
+  box, use **instances** instead (section 5, `instances`).
 
 ## 4. Choosing the shape
 
@@ -167,13 +169,29 @@ and `c = await parallel(b.map(...))`? The middle transformation does not need a 
 - Every `phase('X')` and `phase: 'X'` in `agent()` corresponds to a title in `meta.phases`; every title is used somewhere.
 - `phases[i].agents: [{ label, detail, inputs?, model, effort }]` declares the agents of a phase for the diagram in Agentis.
   Declare **every** agent the script runs, and give **each** one:
-  - `label` = the literal `label` of the `agent()` call (a repeated call keeps one static label → one node with all runs);
+  - `label` = the literal `label` of the `agent()` call (a repeated call keeps one static label → one node with all runs,
+    unless it is split into instances, see below);
   - `detail` = a short phrase saying what this agent does/produces (the node subtitle; without it the planned node is
     just a bare label, e.g. `{ label: 'kritik-uplnost', detail: 'checks the spec covers all findings' }`);
   - `model` / `effort` = exactly what that `agent()` call passes (shown on planned nodes before the agent starts;
     phase-level `model`/`effort` is the fallback when all agents of the phase share them);
   - `inputs` = labels whose output goes into this agent's prompt (arrows in the diagram); omit only for agents with no
     upstream agent.
+  - `instances` = keys of a fan-out that should be drawn as **one node per agent**. The `agent()` call then uses
+    `label: \`<label>:${key}\``; the diagram draws `<label>:<key>` nodes (planned from the start, each inheriting `detail`,
+    `inputs`, `model`, `effort`), an `inputs: ['<label>']` elsewhere points to **all** instances, and a run with a key
+    not listed still gets its own node. Use it for partitions/modules/angles where every agent has its own meaning;
+    keep one shared label for big, homogeneous fan-outs (per file, per finding — hundreds of boxes are unreadable, the
+    diagram caps at 200 nodes). Since `meta` is a literal, list the keys there by hand and keep them equal to the keys in
+    the script (e.g. `PARTS[].key`):
+
+    ```ts
+    // meta: { label: 'modul', detail: 'modernizes one partition', inputs: ['kit'], instances: ['services', 'sales', 'store'], model: 'opus', effort: 'high' }
+    const results = await parallel(PARTS.map((p) => () => agent(prompt(p), { label: `modul:${p.key}`, phase: 'Moduly', model: 'opus', effort: 'high' })))
+    ```
+
+    A sequential loop with a round cap (`for round … await agent(...)`) usually stays one node with a run counter;
+    split it only when each round matters to the user (`instances: ['1', '2']`, `label: \`check:${round}\``).
 
 ### Schema
 
@@ -345,7 +363,7 @@ retried on resume — except an agent interrupted by the usage limit or an abort
 continues its claude session instead of redoing the work. If an upstream agent's output changes, the prompts of downstream agents change and they run
 again — that is intentional. `noCache: true` on a call bypasses the cache.
 
-A cheap trial run without a real model: `ULTRACODE_CLAUDE_BIN=<repo>/test/fixtures/fake-claude.mjs ultracode run …`
+A cheap trial run without a real model: `ULTRACODE_AGENT_BIN=<repo>/test/fixtures/fake-claude.mjs ultracode run …`
 (agents return minimal objects matching the schema; this verifies the script flow and `null` handling, not quality).
 
 ## 8. How to read the result

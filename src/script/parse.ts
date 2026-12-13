@@ -215,7 +215,7 @@ function parseEffort(node: LiteralNode, path: string, err: (message: string, off
   return undefined
 }
 
-/** `meta.phases[i].agents` = array of `{ label, detail?, inputs?, model?, effort? }`. */
+/** `meta.phases[i].agents` = array of `{ label, detail?, inputs?, instances?, model?, effort? }`. */
 function parsePhaseAgents(
   node: LiteralNode,
   path: string,
@@ -223,7 +223,7 @@ function parsePhaseAgents(
   warn: (message: string, offset: number) => void,
   labelOffsets: Map<string, number>,
 ): PhaseAgentMeta[] {
-  const shape = '{ label, detail?, inputs?, model?, effort? }'
+  const shape = '{ label, detail?, inputs?, instances?, model?, effort? }'
   if (node.kind !== 'array') {
     err(`${path} must be an array of objects ${shape}`, node.start)
     return []
@@ -249,6 +249,15 @@ function parsePhaseAgents(
         if (p.value.kind !== 'array' || p.value.items.some((x) => x.kind !== 'string' || x.value === '')) {
           err(`${path}[${idx}].inputs must be an array of agent labels`, p.value.start)
         } else agent.inputs = p.value.items.map((x) => (x as { value: string }).value)
+      } else if (p.key === 'instances') {
+        if (p.value.kind !== 'array' || p.value.items.some((x) => x.kind !== 'string' || x.value === '')) {
+          err(`${path}[${idx}].instances must be an array of non-empty strings`, p.value.start)
+        } else {
+          const keys = p.value.items.map((x) => (x as { value: string }).value)
+          const dup = keys.find((k, i) => keys.indexOf(k) !== i)
+          if (dup !== undefined) warn(`${path}[${idx}].instances lists “${dup}” more than once`, p.value.start)
+          agent.instances = [...new Set(keys)]
+        }
       } else {
         warn(`${path}[${idx}]: unknown key “${p.key}” (ignored)`, p.keyStart)
       }
@@ -519,7 +528,7 @@ function staticChecks(
   }
   if (dynamicLabel) return
   for (const [label, at] of labelOffsets) {
-    if (!labels.has(label)) warn(`meta.phases declares agent “${label}”, but no agent() call uses label: '${label}'`, at)
+    if (!labels.has(label) && ![...labels].some((l) => l.startsWith(`${label}:`))) warn(`meta.phases declares agent “${label}”, but no agent() call uses label: '${label}'`, at)
   }
 }
 

@@ -254,7 +254,7 @@ return { r }
   it('SIGHUP aborts the run: exit 130, run.json aborted, no orphaned agent', async () => {
     const cwd = slowProject()
     const fakeLog = join(cwd, 'fake.log')
-    const env = { ...process.env, ULTRACODE_CLAUDE_BIN: FAKE, FAKE_CLAUDE_LOG: fakeLog, ULTRACODE_KILL_GRACE_MS: '500', NO_COLOR: '1' }
+    const env = { ...process.env, ULTRACODE_AGENT_BIN: FAKE, FAKE_CLAUDE_LOG: fakeLog, ULTRACODE_KILL_GRACE_MS: '500', NO_COLOR: '1' }
     const child = spawn(process.execPath, [CLI, 'run', 'slow', '--run-id', 'hup1'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let err = ''
     child.stderr!.on('data', (c: Buffer) => (err += c.toString()))

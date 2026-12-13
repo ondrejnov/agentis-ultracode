@@ -26,8 +26,8 @@ return { greeting: r && r.greeting, args }
 
 describe('integration with the real engine and a fake claude', { skip: !READY && 'runtime is not complete yet' }, () => {
   it('run → status → logs → list → resume (100 % cache)', async () => {
-    const prevBin = process.env.ULTRACODE_CLAUDE_BIN
-    process.env.ULTRACODE_CLAUDE_BIN = FAKE
+    const prevBin = process.env.ULTRACODE_AGENT_BIN
+    process.env.ULTRACODE_AGENT_BIN = FAKE
     try {
       const cwd = tmpDir('uc-int-')
       writeFile(join(cwd, '.ultracode', 'workflows', 'cli-int.workflow.ts'), SCRIPT)
@@ -72,8 +72,8 @@ describe('integration with the real engine and a fake claude', { skip: !READY &&
       assert.deepEqual(JSON.parse(resumed.out()), { greeting: 'hello', args: { k: 1 } })
       assert.match(resumed.err(), /#\d+ cache +greeting/)
     } finally {
-      if (prevBin === undefined) delete process.env.ULTRACODE_CLAUDE_BIN
-      else process.env.ULTRACODE_CLAUDE_BIN = prevBin
+      if (prevBin === undefined) delete process.env.ULTRACODE_AGENT_BIN
+      else process.env.ULTRACODE_AGENT_BIN = prevBin
     }
   })
 

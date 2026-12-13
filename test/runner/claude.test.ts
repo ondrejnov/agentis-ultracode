@@ -193,13 +193,13 @@ describe('runClaude – arguments and environment', () => {
     assert.equal(off!.env.IS_SANDBOX, '0')
   })
 
-  it('req.bin takes precedence over env ULTRACODE_CLAUDE_BIN (and changes nothing in process.env)', async () => {
+  it('req.bin takes precedence over env ULTRACODE_AGENT_BIN (and changes nothing in process.env)', async () => {
     setup()
-    const real = process.env['ULTRACODE_CLAUDE_BIN']
-    process.env['ULTRACODE_CLAUDE_BIN'] = '/nonexistent/claude'
+    const real = process.env['ULTRACODE_AGENT_BIN']
+    process.env['ULTRACODE_AGENT_BIN'] = '/nonexistent/claude'
     const r = await runClaude(req('x', { bin: real }))
     assert.equal(r.ok, true, r.error?.message)
-    assert.equal(process.env['ULTRACODE_CLAUDE_BIN'], '/nonexistent/claude')
+    assert.equal(process.env['ULTRACODE_AGENT_BIN'], '/nonexistent/claude')
     assert.equal(readLog(sb).length, 1)
   })
 
@@ -719,7 +719,7 @@ describe('runClaude – resilience to bad output', () => {
 describe('runClaude – start', () => {
   it('nonexistent binary → kind spawn, no retry', async () => {
     setup()
-    process.env['ULTRACODE_CLAUDE_BIN'] = join(sb.root, 'nonexistent-claude')
+    process.env['ULTRACODE_AGENT_BIN'] = join(sb.root, 'nonexistent-claude')
     const r = await runClaude(req('x'))
     assert.equal(r.ok, false)
     assert.equal(r.error?.kind, 'spawn')

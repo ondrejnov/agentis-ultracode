@@ -194,6 +194,61 @@ describe('workflow diagram run outcome', () => {
     )
   })
 
+  test('declared instances become one planned node each; inputs to/from a fan-out expand to all instances', () => {
+    const d = buildDiagram({
+      phases: [
+        { title: 'Kit', status: 'done', agents: [{ label: 'kit', model: 'opus' }] },
+        { title: 'Modules', status: 'running', agents: [{ label: 'mod', detail: 'one partition', inputs: ['kit'], instances: ['a', 'b', 'c'], effort: 'high' }] },
+        { title: 'Check', status: 'pending', agents: [{ label: 'check', inputs: ['mod'] }] },
+      ],
+      runs: [run(1, 'kit', 'Kit'), run(2, 'mod:b', 'Modules', { status: 'running', duration_ms: null }), run(3, 'mod:a', 'Modules')],
+    })
+    assert.deepEqual(
+      d.nodes.map((n) => [n.id, n.group, n.status, n.detail ?? null]),
+      [
+        ['kit', 'Kit', 'done', null],
+        ['mod:a', 'Modules', 'done', 'one partition'],
+        ['mod:b', 'Modules', 'running', 'one partition'],
+        ['mod:c', 'Modules', 'pending', 'one partition'],
+        ['check', 'Check', 'pending', null],
+      ],
+    )
+    assert.deepEqual(d.nodes[3]!.stats, { effort: 'high' })
+    assert.deepEqual(
+      d.edges.filter((e) => e.kind === 'data').map((e) => `${e.from}>${e.to}`),
+      ['kit>mod:a', 'kit>mod:b', 'kit>mod:c', 'mod:a>check', 'mod:b>check', 'mod:c>check'],
+    )
+    assert.equal(d.edges.some((e) => e.kind === 'barrier'), false)
+  })
+
+  test('runs with an instance label split a declared label without instances; the empty placeholder is dropped', () => {
+    const d = buildDiagram({
+      phases: [
+        { title: 'Fix', status: 'running', agents: [{ label: 'fix', detail: 'fixes one file' }, { label: 'review', inputs: ['fix'] }] },
+      ],
+      runs: [run(1, 'fix:x.ts', 'Fix'), run(2, 'fix:y.ts', 'Fix', { status: 'failed' }), run(3, 'other:z', 'Fix')],
+    })
+    assert.deepEqual(
+      d.nodes.map((n) => [n.id, n.status, n.detail ?? null]),
+      [
+        ['fix:x.ts', 'done', 'fixes one file'],
+        ['fix:y.ts', 'failed', 'fixes one file'],
+        ['review', 'pending', null],
+        ['other:z', 'done', null],
+      ],
+    )
+    assert.deepEqual(
+      d.edges.map((e) => `${e.from}>${e.to}`),
+      ['fix:x.ts>review', 'fix:y.ts>review'],
+    )
+    // an exactly declared label wins over the split
+    const exact = buildDiagram({
+      phases: [{ title: 'P', status: 'running', agents: [{ label: 'fix' }, { label: 'fix:special' }] }],
+      runs: [run(1, 'fix:special', 'P'), run(2, 'fix', 'P')],
+    })
+    assert.deepEqual(exact.nodes.map((n) => [n.id, n.counts?.done]), [['fix', 1], ['fix:special', 1]])
+  })
+
   test('items carry session_id; prompt and result only on the newest items, cut to the max length', () => {
     const total = DIAGRAM_MAX_DETAILED_ITEMS + 5
     const runs = Array.from({ length: total }, (_, i) =>

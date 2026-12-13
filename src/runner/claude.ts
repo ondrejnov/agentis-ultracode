@@ -86,14 +86,11 @@ const AGENTISCODE_BANNER = /^\[agentiscode\] command: .*$/gm
 // ───────────────────────── public helper functions ─────────────────────────
 
 /**
- * Agent executable: env `ULTRACODE_AGENT_BIN`, then the older `ULTRACODE_CLAUDE_BIN`, otherwise `agentiscode` from PATH.
+ * Agent executable: env `ULTRACODE_AGENT_BIN`, otherwise `agentiscode` from PATH.
  */
 export function resolveClaudeBin(): string {
-  for (const name of ['ULTRACODE_AGENT_BIN', 'ULTRACODE_CLAUDE_BIN']) {
-    const fromEnv = process.env[name]
-    if (fromEnv && fromEnv.trim()) return fromEnv.trim()
-  }
-  return 'agentiscode'
+  const fromEnv = process.env['ULTRACODE_AGENT_BIN']
+  return fromEnv && fromEnv.trim() ? fromEnv.trim() : 'agentiscode'
 }
 
 /** claude's `--debug-file` in the agent directory; off with env `ULTRACODE_CLAUDE_DEBUG=0`. */

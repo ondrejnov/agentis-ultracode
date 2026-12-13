@@ -10,7 +10,7 @@ import {
   retryDelayMs,
 } from '../../src/runner/claude.ts'
 
-const ENV_KEYS = ['ULTRACODE_CLAUDE_BIN', 'ULTRACODE_AGENT_BIN', 'ULTRACODE_AGENT_ADAPTER'] as const
+const ENV_KEYS = ['ULTRACODE_AGENT_BIN', 'ULTRACODE_AGENT_ADAPTER'] as const
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]))
 afterEach(() => {
   for (const k of ENV_KEYS) {
@@ -75,9 +75,9 @@ describe('buildClaudeArgs', () => {
   })
 
   it('adapter from env ULTRACODE_AGENT_ADAPTER', () => {
-    process.env['ULTRACODE_AGENT_ADAPTER'] = 'claude-p'
+    process.env['ULTRACODE_AGENT_ADAPTER'] = 'custom'
     const a = buildClaudeArgs(base)
-    assert.equal(a[a.indexOf('--adapter') + 1], 'claude-p')
+    assert.equal(a[a.indexOf('--adapter') + 1], 'custom')
   })
 
   it('Workflow in disallowedTools is not duplicated and always comes first', () => {
@@ -108,16 +108,12 @@ describe('buildClaudeArgs', () => {
 })
 
 describe('resolveClaudeBin', () => {
-  it('ULTRACODE_AGENT_BIN, then ULTRACODE_CLAUDE_BIN, otherwise "agentiscode"', () => {
+  it('ULTRACODE_AGENT_BIN, otherwise "agentiscode"', () => {
     delete process.env['ULTRACODE_AGENT_BIN']
-    delete process.env['ULTRACODE_CLAUDE_BIN']
     assert.equal(resolveClaudeBin(), 'agentiscode')
-    process.env['ULTRACODE_CLAUDE_BIN'] = '/x/fake'
-    assert.equal(resolveClaudeBin(), '/x/fake')
     process.env['ULTRACODE_AGENT_BIN'] = '/y/agent'
     assert.equal(resolveClaudeBin(), '/y/agent')
     process.env['ULTRACODE_AGENT_BIN'] = '   '
-    process.env['ULTRACODE_CLAUDE_BIN'] = '   '
     assert.equal(resolveClaudeBin(), 'agentiscode')
   })
 })

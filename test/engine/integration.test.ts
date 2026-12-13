@@ -60,11 +60,11 @@ describe('integration with real host/parse and fake-claude', () => {
     const logFile = join(p.cwd, 'fake.log')
     try {
       const file = p.script('integrace.workflow.ts', SCRIPT)
-      const before = process.env.ULTRACODE_CLAUDE_BIN
+      const before = process.env.ULTRACODE_AGENT_BIN
       const s1 = await withEnv({ FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_STATE_DIR: join(p.cwd, 'state') }, () =>
         runWorkflow({ workflow: file, cwd: p.cwd, args: { items: ['a.php', 'b.php', 'c.php'] }, claudeBin: FAKE, concurrency: 2 }),
       )
-      assert.equal(process.env.ULTRACODE_CLAUDE_BIN, before)
+      assert.equal(process.env.ULTRACODE_AGENT_BIN, before)
       assert.equal(s1.status, 'completed', s1.error)
       const result = s1.result as { results: string[]; spent: number }
       assert.deepEqual(result.results, ['fixed-a.php', 'fixed-b.php', 'fixed-c.php'])

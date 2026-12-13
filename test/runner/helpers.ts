@@ -25,7 +25,7 @@ export function makeSandbox(bin: string = FAKE_CLAUDE): Sandbox {
   const logFile = join(root, 'fake.log')
   const stateDir = join(root, 'state')
   mkdirSync(cwd, { recursive: true })
-  process.env['ULTRACODE_CLAUDE_BIN'] = bin
+  process.env['ULTRACODE_AGENT_BIN'] = bin
   process.env['FAKE_CLAUDE_LOG'] = logFile
   process.env['FAKE_CLAUDE_STATE_DIR'] = stateDir
   process.env['ULTRACODE_RETRY_BACKOFF_MS'] = '5'

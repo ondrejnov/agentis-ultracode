@@ -452,6 +452,18 @@ describe('parseScript: meta.phases[].agents', () => {
     assert.match(msgs(withAgents("{ label: 'fix' }, { label: 'docs' }")), /declares agent “docs”, but no agent\(\) call uses label: 'docs'/)
   })
 
+  it('parses fan-out instances and accepts instance labels as uses of the declared label', () => {
+    const body = "phase('A'); phase('B')\nawait agent('x', { label: 'scan' }); await agent('y', { label: 'fix:api' })\n"
+    const r = parseScript(withAgents("{ label: 'fix', instances: ['api', 'ui', 'api'] }", body), 'x.ts')
+    assert.equal(r.ok, true)
+    assert.deepEqual(r.meta?.phases?.[1]?.agents, [{ label: 'fix', instances: ['api', 'ui'] }])
+    const msgs = r.diagnostics.map((d) => d.message).join('\n')
+    assert.match(msgs, /instances lists “api” more than once/)
+    assert.doesNotMatch(msgs, /no agent\(\) call uses/)
+    assert.ok(hasError(withAgents("{ label: 'fix', instances: 'api' }"), /instances must be an array of non-empty strings/))
+    assert.ok(hasError(withAgents("{ label: 'fix', instances: [''] }"), /instances must be an array of non-empty strings/))
+  })
+
   it('does not report unused labels when the script builds labels dynamically', () => {
     const body = "phase('A'); phase('B')\nfor (const f of ['a']) await agent('x', { label: `fix ${f}` })\n"
     assert.doesNotMatch(warnings(withAgents("{ label: 'fix' }", body)).map((d) => d.message).join('\n'), /no agent\(\) call uses/)

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Fake agent for tests (ULTRACODE_CLAUDE_BIN=<this file>).
+ * Fake agent for tests (ULTRACODE_AGENT_BIN=<this file>).
  *
  * Imitates `agentiscode --adapter claude --json …` wrapping `claude -p` (format verified on a real agentiscode +
  * claude 2.1.x, see sample-stream-*.jsonl): claude-specific flags arrive in `--extra-args-json`, output is the

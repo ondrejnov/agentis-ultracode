@@ -51,6 +51,11 @@ export interface PhaseAgentMeta {
   detail?: string
   /** Labels of agents whose output this agent gets (arrows in the diagram). */
   inputs?: string[]
+  /**
+   * Keys of a fan-out: the diagram draws one node per key, matched by runs labelled `<label>:<key>`
+   * (e.g. `instances: ['api', 'ui']` ↔ `agent(…, { label: \`fix:${part.key}\` })`).
+   */
+  instances?: string[]
   /** Planned model/effort shown in the diagram before the agent starts (informational, not enforced). */
   model?: string
   effort?: EffortLevel
@@ -139,7 +144,7 @@ export interface ClaudeRunRequest {
   agentis?: AgentisTelemetryTarget
   /** Title of the agent's session in Agentis (only with `agentis`). */
   title?: string
-  /** Agent executable (agentiscode); default from env `ULTRACODE_AGENT_BIN` / `ULTRACODE_CLAUDE_BIN`, otherwise `agentiscode` from PATH. */
+  /** Agent executable (agentiscode); default from env `ULTRACODE_AGENT_BIN`, otherwise `agentiscode` from PATH. */
   bin?: string
   /** Adds to (does not replace) the child process environment. */
   env?: Record<string, string>

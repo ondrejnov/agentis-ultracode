@@ -56,13 +56,19 @@ export const meta = {
       { label: 'fixer', detail: 'one per test', model: 'sonnet', effort: 'medium' },  // label required; detail, inputs, model, effort optional (but always fill detail/model/effort)
       { label: 'verify', detail: 'confirms the fix', inputs: ['fixer'], model: 'opus', effort: 'high' },  // inputs = labels whose output this agent gets
     ] },
+    { title: 'Docs', agents: [
+      // instances = one diagram node per key; the agent() call uses label `docs:<key>`
+      { label: 'docs', detail: 'updates one manual', inputs: ['verify'], instances: ['api', 'cli'], model: 'sonnet', effort: 'low' },
+    ] },
   ],
 }
 
 phase('Scan')
 phase('Fix')
 const fix = await agent('Fix the flaky test …', { label: 'fixer', model: 'sonnet', effort: 'medium' })
-await agent(`Verify the fix: ${fix}`, { label: 'verify', model: 'opus', effort: 'high' })
+const verdict = await agent(`Verify the fix: ${fix}`, { label: 'verify', model: 'opus', effort: 'high' })
+phase('Docs')
+await parallel(['api', 'cli'].map((key) => () => agent(`Update the ${key} manual: ${verdict}`, { label: `docs:${key}`, model: 'sonnet', effort: 'low' })))
 ```
 
 | Rule | Consequence when violated |
@@ -75,18 +81,23 @@ await agent(`Verify the fix: ${fix}`, { label: 'verify', model: 'opus', effort: 
 | `phase('X')` or `phase: 'X'` with a title that is not in `meta.phases` | warning |
 | a title in `meta.phases` that the script never uses | warning (not reported if a dynamic `phase(variable)` exists somewhere) |
 | duplicate title in `meta.phases` | warning |
-| `meta.phases[i].agents[j]` without a non-empty `label`, `inputs` not an array of strings | validation error |
+| `meta.phases[i].agents[j]` without a non-empty `label`, `inputs` or `instances` not an array of non-empty strings | validation error |
+| a key repeated in `instances` | warning |
 | `effort` (phase or agent) not one of `low`, `medium`, `high`, `xhigh`, `max`; `model` not a string | validation error |
 | the same agent `label` declared twice | warning |
 | `inputs` with a label that is not declared, or `inputs` forming a cycle | warning |
-| a declared agent `label` that no `agent(…, { label: '…' })` literal uses | warning (not reported if a dynamic `label: variable` exists somewhere) |
+| a declared agent `label` that no `agent(…, { label: '…' })` literal uses (a literal `'<label>:<key>'` counts as a use) | warning (not reported if a dynamic `label: variable` exists somewhere) |
 
 `meta.phases[i].model`/`effort` and `meta.phases[i].agents[j].model`/`effort` are informational: planned (not yet started)
 nodes in the diagram show them (agent value, else the phase value); the actual model/effort is set by `agent({ model, effort })`
 and once an agent starts, its node shows the real values. Keep both in sync.
 `meta.phases[i].agents` is informational too: it only draws the workflow diagram in Agentis (planned nodes before the agents
 start, arrows from `inputs`). Every run of `agent()` with that `label` is shown in the node; agents not declared get their
-own node at run time. A running node also shows live state in the diagram (start time and the last tool the agent called).
+own node at run time. Fan-out instances: a run labelled `<label>:<key>` of a declared `<label>` gets its own node
+`<label>:<key>` in the same phase, inheriting `detail`, `inputs` and planned model/effort; keys listed in `instances` are
+drawn as planned nodes before they start (no separate `<label>` node then), unlisted keys appear when they run, and the
+bare `<label>` node disappears once instances exist unless a run used the bare label. `inputs: ['<label>']` draws arrows
+from/to every instance. An exactly declared `'<label>:<key>'` wins over the split. A running node also shows live state in the diagram (start time and the last tool the agent called).
 A node is shown as failed when any of its runs failed (a fan-out with one failed run is marked partially failed); each run
 links to the agent's session and previews its prompt and result. Once the run ends, phases that were never entered and
 declared agents that never ran are shown as skipped. Phases whose agents have no `inputs` between them are joined by a "barrier" arrow.

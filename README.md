@@ -351,8 +351,10 @@ Samotné workflow se do přepisu zapisuje také: ultracode průběžně posílá
 s počty agentů, cena, chyba, posledních 20 zpráv `log()` v poli `logs`) přes JSON-RPC `run.ultracode_event` (token z `AGENTIS_API_TOKEN` / `AGENTIS_TOKEN`).
 Agentis z něj vykreslí kartu „Ultracode“ v session orchestrátoru nad jeho agenty; resume aktualizuje tutéž kartu.
 Součástí snapshotu je `diagram` – obecný JSON (skupiny = fáze, uzly = agenti, hrany), který karta vykreslí jako
-diagram. Plánované agenty a šipky mezi nimi lze deklarovat v `meta.phases[].agents: [{ label, detail?, inputs?, model?, effort? }]`
-(`inputs` = labely agentů, jejichž výstup agent dostává; `model`/`effort` se zobrazí u ještě nespuštěných uzlů, záložně
+diagram. Plánované agenty a šipky mezi nimi lze deklarovat v `meta.phases[].agents: [{ label, detail?, inputs?, instances?, model?, effort? }]`
+(`inputs` = labely agentů, jejichž výstup agent dostává; `instances` = klíče fan-outu, který se má kreslit jako samostatný
+uzel na agenta – volání pak používá `label: \`<label>:${key}\``, uzly `<label>:<key>` dědí `detail`/`inputs`/`model`/`effort`
+a `inputs` odkazující na `<label>` vede na všechny instance; `model`/`effort` se zobrazí u ještě nespuštěných uzlů, záložně
 z `meta.phases[].model`/`effort`, po startu agenta skutečné hodnoty); kontrakt je v `src/engine/diagram.ts`.
 Běžící uzel navíc nese `started_at` (ISO čas startu) a `activity` (název posledního nástroje, který agent zavolal), aby
 diagram ukázal živý stav; u neběžících uzlů tato pole chybí. Stav uzlu se běhy je `running`, když některý běh běží,
@@ -389,8 +391,8 @@ se podívej na konkrétního agenta přes `ultracode logs <runId> --agent <n>`.
 
 | Proměnná | Význam | Výchozí |
 | --- | --- | --- |
-| `ULTRACODE_AGENT_BIN` | spustitelný soubor agenta; starší alias `ULTRACODE_CLAUDE_BIN` | `agentiscode` z `PATH` |
-| `ULTRACODE_AGENT_ADAPTER` | hodnota `agentiscode --adapter` (`claude`, `claude-p`) | `claude` |
+| `ULTRACODE_AGENT_BIN` | spustitelný soubor agenta | `agentiscode` z `PATH` |
+| `ULTRACODE_AGENT_ADAPTER` | hodnota `agentiscode --adapter` | `claude` |
 | `ULTRACODE_AGENTIS_TELEMETRY` | `0`, `false`, `no` nebo `off` vypne živý přepis subagentů i karty workflow v Agentisu | zapnuto |
 | `ULTRACODE_MAX_CONCURRENCY` | maximální počet souběžných agentů (přebíjí `--concurrency`) | `min(16, CPU−2)` |
 | `ULTRACODE_WORKFLOWS_DIR` | další adresáře s workflow (oddělené `:`) | — |

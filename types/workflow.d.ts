@@ -25,11 +25,20 @@ interface WorkflowJsonSchema {
 
 /** A planned agent of a phase – a node of the workflow diagram in Agentis. */
 interface WorkflowAgentMeta {
-  /** Must exactly match `label` in `agent(…, { label })`; all runs with this label are shown in this node. */
+  /**
+   * Must exactly match `label` in `agent(…, { label })`; all runs with this label are shown in this node.
+   * With `instances`, runs labelled `<label>:<key>` get one node each instead.
+   */
   label: string
   detail?: string
-  /** Labels of agents whose output this agent gets (arrows in the diagram). */
+  /** Labels of agents whose output this agent gets (arrows in the diagram; a fan-out label = all its instances). */
   inputs?: string[]
+  /**
+   * Fan-out keys: one diagram node per key (`<label>:<key>`), each inheriting detail/inputs/model/effort, visible as
+   * planned before the agents start. The agent() call must use `label: \`<label>:${key}\``. Runs with an unlisted key
+   * still get their own node. Keep it to a readable count (≈ up to 20); a large fan-out belongs in one shared label.
+   */
+  instances?: string[]
   /** Planned model/effort shown on the node before the agent starts (informational; the real ones come from `agent()`). */
   model?: string
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'

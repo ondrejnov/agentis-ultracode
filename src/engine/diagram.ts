@@ -6,6 +6,12 @@
  * A node with status `running` also carries `started_at` (ISO start of its latest running run) and `activity` (the last
  * tool that agent called; absent until it calls one). Both are absent on nodes that are not running.
  *
+ * Instances: a declared agent `{ label: 'fix', instances: ['a', 'b'] }` is drawn as one node per instance (`fix:a`,
+ * `fix:b`), each inheriting `detail`, `inputs` and planned model/effort; a run labelled `fix:<key>` lands in its node.
+ * A run `fix:<key>` whose key is not listed (or whose template has no `instances`) gets a new instance node next to its
+ * siblings; the bare template node is then dropped unless it has runs of its own. An `inputs` reference to a template
+ * label points to all of its instance nodes. An exactly declared label always wins over the instance split.
+ *
  * Node status with runs: `running` if any run is running, else `failed` if any failed, else `aborted` if any was aborted,
  * else `done`. `counts` counts ALL runs of the node (`items` keeps only the last DIAGRAM_MAX_ITEMS); a "partially failed"
  * look is derived from it (failed > 0 && done > 0), there is no status for it.
@@ -140,9 +146,14 @@ export function clipText(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
+/** Separator of an instance label: `<declared label>:<instance key>`. */
+export const DIAGRAM_INSTANCE_SEPARATOR = ':'
+
 interface NodeDraft {
   node: DiagramNode
   inputs: string[]
+  /** Declared label this node is an instance of (`null` for ordinary nodes). */
+  template: string | null
   /** Planned model/effort from meta (agent, else phase); shown until the first run. */
   planned: DiagramStats | null
   runs: DiagramAgentRun[]
@@ -161,7 +172,14 @@ export function buildDiagram(input: DiagramInput): Diagram {
     ids.add(id)
     return id
   }
-  const addNode = (label: string, group: string | null, detail: string | undefined, inputs: string[], planned: DiagramStats | null = null): NodeDraft | null => {
+  const addNode = (
+    label: string,
+    group: string | null,
+    detail: string | undefined,
+    inputs: string[],
+    planned: DiagramStats | null = null,
+    template: string | null = null,
+  ): NodeDraft | null => {
     if (drafts.length >= DIAGRAM_MAX_NODES) {
       truncated = true
       return null
@@ -169,6 +187,7 @@ export function buildDiagram(input: DiagramInput): Diagram {
     const draft: NodeDraft = {
       node: { id: uniqueId(label), group, label, ...(detail ? { detail } : {}), status: 'pending' },
       inputs,
+      template,
       planned,
       runs: [],
     }
@@ -176,25 +195,75 @@ export function buildDiagram(input: DiagramInput): Diagram {
     return draft
   }
 
+  /** Declared agents with their phase, for instance nodes created later. */
+  const templates = new Map<string, { group: string; detail: string | undefined; inputs: string[]; planned: DiagramStats | null }>()
+  /** Instance nodes of a declared label, in creation order. */
+  const instancesOf = new Map<string, NodeDraft[]>()
+  const addInstance = (template: string, label: string): NodeDraft | null => {
+    const t = templates.get(template)!
+    const draft = addNode(label, t.group, t.detail, t.inputs, t.planned, template)
+    if (!draft) return null
+    byLabel.set(label, draft)
+    const list = instancesOf.get(template) ?? []
+    list.push(draft)
+    instancesOf.set(template, list)
+    return draft
+  }
+
   for (const phase of input.phases) {
     for (const a of phase.agents ?? []) {
-      if (byLabel.has(a.label)) continue
+      if (byLabel.has(a.label) || templates.has(a.label)) continue
       const model = a.model ?? phase.model
       const effort = a.effort ?? phase.effort
       const planned = model || effort ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : null
+      templates.set(a.label, { group: phase.title, detail: a.detail, inputs: a.inputs ?? [], planned })
+      const keys = [...new Set(a.instances ?? [])]
+      if (keys.length > 0) {
+        for (const key of keys) addInstance(a.label, `${a.label}${DIAGRAM_INSTANCE_SEPARATOR}${key}`)
+        continue
+      }
       const draft = addNode(a.label, phase.title, a.detail, a.inputs ?? [], planned)
       if (draft) byLabel.set(a.label, draft)
     }
   }
+  /** The declared template of an instance label `<template>:<key>` (longest declared prefix), if any. */
+  const templateOf = (label: string): string | null => {
+    for (let at = label.lastIndexOf(DIAGRAM_INSTANCE_SEPARATOR); at > 0; at = label.lastIndexOf(DIAGRAM_INSTANCE_SEPARATOR, at - 1)) {
+      const prefix = label.slice(0, at)
+      if (templates.has(prefix) && at + 1 < label.length) return prefix
+    }
+    return null
+  }
   for (const run of input.runs) {
     let draft = byLabel.get(run.label) ?? byRuntimeKey.get(`${run.phase ?? ''}\u0000${run.label}`) ?? null
     if (!draft) {
-      draft = addNode(run.label, run.phase, undefined, [])
-      if (!draft) continue
-      byRuntimeKey.set(`${run.phase ?? ''}\u0000${run.label}`, draft)
+      const template = templateOf(run.label)
+      if (template) {
+        draft = addInstance(template, run.label)
+        if (!draft) continue
+      } else {
+        draft = addNode(run.label, run.phase, undefined, [])
+        if (!draft) continue
+        byRuntimeKey.set(`${run.phase ?? ''}\u0000${run.label}`, draft)
+      }
     }
     draft.runs.push(run)
   }
+  // A bare template placeholder without runs of its own is replaced by its instance nodes.
+  for (let i = drafts.length - 1; i >= 0; i--) {
+    const d = drafts[i]!
+    if (d.template === null && d.runs.length === 0 && instancesOf.has(d.node.label) && byLabel.get(d.node.label) === d) {
+      drafts.splice(i, 1)
+      byLabel.delete(d.node.label)
+    }
+  }
+  // Instance nodes sit right after the position of their template (in declaration order), not at the end.
+  const order = new Map<string, number>()
+  let pos = 0
+  for (const phase of input.phases) for (const a of phase.agents ?? []) if (!order.has(a.label)) order.set(a.label, pos++)
+  const rank = (d: NodeDraft): number => order.get(d.template ?? d.node.label) ?? Number.MAX_SAFE_INTEGER
+  const index = new Map(drafts.map((d, i) => [d, i]))
+  drafts.sort((a, b) => rank(a) - rank(b) || index.get(a)! - index.get(b)!)
 
   const ended = input.ended === true
   for (const { node, runs, planned } of drafts) {
@@ -228,8 +297,9 @@ export function buildDiagram(input: DiagramInput): Diagram {
   const edges: DiagramEdge[] = []
   for (const { node, inputs } of drafts) {
     for (const label of inputs) {
-      const from = byLabel.get(label)
-      if (from) edges.push({ from: from.node.id, to: node.id, kind: 'data' })
+      const own = byLabel.get(label)
+      const sources = own ? [own, ...(instancesOf.get(label) ?? [])] : (instancesOf.get(label) ?? [])
+      for (const from of sources) edges.push({ from: from.node.id, to: node.id, kind: 'data' })
     }
   }
 
