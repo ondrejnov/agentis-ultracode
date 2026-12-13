@@ -87,6 +87,10 @@ export async function runCommand(ctx: CommandContext, argv: string[], mode: 'run
   const concurrency = parsePositiveInt('concurrency', str(v.concurrency))
   const maxAgents = parsePositiveInt('max-agents', str(v['max-agents']))
   const effort = parseEffort(str(v.effort))
+  const adapter = str(v.adapter)
+  if (adapter !== undefined && adapter !== 'claude' && adapter !== 'opencode') {
+    throw new UsageError('The --adapter option must be claude or opencode.')
+  }
   const model = str(v.model)
   const runId = str(v['run-id'])
   if (model !== undefined && model.trim() === '') throw new UsageError('The --model option must not be empty.')
@@ -147,6 +151,7 @@ export async function runCommand(ctx: CommandContext, argv: string[], mode: 'run
   if (runId !== undefined) opts.runId = runId
   if (concurrency !== undefined) opts.concurrency = concurrency
   if (maxAgents !== undefined) opts.maxAgents = maxAgents
+  if (adapter !== undefined) opts.adapter = adapter
   if (model !== undefined) opts.model = model
   if (effort !== undefined) opts.effort = effort
   if (deps.signal) opts.signal = deps.signal

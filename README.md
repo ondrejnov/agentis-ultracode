@@ -7,8 +7,8 @@ Dělba práce je jednoduchá:
 
 - **Skript řídí.** Obsahuje běžný kód: smyčky, podmínky, rozdělení práce, sčítání výsledků. Sám nečte
   soubory ani nespouští příkazy.
-- **Agenti pracují.** Každé volání `agent('…')` spustí samostatný proces Claude Code
-  (`agentiscode --adapter claude`, wrapper nad `claude -p`), který čte kód, opravuje, spouští testy a vrátí
+- **Agenti pracují.** Každé volání `agent('…')` spustí přes `agentiscode` samostatný proces
+  Claude Code nebo OpenCode, který čte kód, opravuje, spouští testy a vrátí
   výsledek zpět skriptu.
 
 ```text
@@ -16,7 +16,7 @@ ultracode run audit
       │
       ▼
  skript (TypeScript)            agent() ──►  proces agentiscode → claude -p   (audit souboru A)
- smyčky, větvení, fan-out  ──►  agent() ──►  proces agentiscode → claude -p   (audit souboru B)
+ smyčky, větvení, fan-out  ──►  agent() ──►  proces agentiscode → opencode run (audit souboru B)
       ▲                         agent() ──►  proces agentiscode → claude -p   (ověření nálezu)
       │                                            │
       └──────────── výsledky (text nebo JSON podle schématu) ◄──┘
@@ -57,7 +57,7 @@ Požadavky:
 
 - Node.js ≥ 22.18 (vyvíjeno na 24),
 - `agentiscode` na `PATH`,
-- [Claude Code](https://code.claude.com) (`claude`) na `PATH`, přihlášený a schopný neinteraktivního režimu.
+- [Claude Code](https://code.claude.com) (`claude`) nebo [OpenCode](https://opencode.ai/docs/cli) (`opencode`) na `PATH`, přihlášený a schopný neinteraktivního režimu.
 
 Jiné runtime závislosti projekt nemá.
 
@@ -91,6 +91,29 @@ ultracode logs <runId> --follow    # události živě
 ultracode logs <runId> --agent 3   # prompt a výsledek jednoho agenta
 ultracode resume <runId>           # po přerušení nebo selhání dokončí zbytek
 ```
+
+## OpenCode přes agentiscode
+
+Po `ultracode init` vyzkoušej `ultracode run hello --adapter opencode`. Potřebuješ verzi `agentiscode`
+s `--final-output` a `--output-schema`. Pro konkrétní model použij `--model provider/model`;
+`agentiscode` k němu připojí `effort` jako `#variantu`, pokud už model variantu neobsahuje.
+Bez modelu rozhoduje konfigurace OpenCode.
+
+V jednom workflow můžeš adaptéry kombinovat:
+
+```ts
+const draft = await agent('Navrhni řešení.', { adapter: 'opencode' })
+if (!draft) throw new Error('Návrh selhal.')
+return await agent(`Ověř návrh: ${draft}`, { adapter: 'claude', model: 'sonnet' })
+```
+
+Pořadí výběru je `agent(prompt, { adapter })`, `--adapter`, `ULTRACODE_AGENT_ADAPTER`,
+uložená volba při `resume`, nakonec `claude`. Změna adaptéru oddělí cache i rozpracované session.
+Model se dědí nezávisle: aliasy Claude jako `sonnet` se na modely OpenCode nepřevádějí.
+
+OpenCode dostane `systemPrompt` jako úvod zadání. Při `schema` ověřuje JSON a žádá o opravy
+`agentiscode`. Volby `tools`, neprázdné `disallowedTools` a `maxUsd` wrapper pro OpenCode neumí
+vynutit, proto takový agent selže před spuštěním a `agent()` vrátí `null`.
 
 ## Workflow píše Claude
 
@@ -223,10 +246,10 @@ když další krok opravdu potřebuje všechny výsledky pohromadě, například
 `for (…) await agent()` běží sériově.
 
 **Resume pracuje podle obsahu.** Výsledek každého dokončeného agenta se zapíše do `journal.jsonl`. Při
-`resume` se agent se stejným promptem, schématem, modelem, effortem, `cwd` a nástroji nespustí znovu a vrátí
+`resume` se agent se stejným adaptérem, promptem, schématem, modelem, effortem, `cwd` a nástroji nespustí znovu a vrátí
 uložený výsledek. Selhaní agenti se neukládají, takže se zopakují. Výjimkou je agent, kterého přerušil
 vyčerpaný usage limit nebo zrušení běhu (Ctrl+C) poté, co už udělal aspoň jeden tah modelu: journal si uloží jeho
-claude session a `resume` v ní pokračuje (`--resume <session>` s výzvou dokončit rozdělanou práci) místo začátku
+session a `resume` v ní pokračuje (`--resume <session>` s výzvou dokončit rozdělanou práci) místo začátku
 od nuly. Pokud session už neexistuje, agent začne znovu s původním promptem. Skript lze mezi běhy i upravit:
 `ultracode run <jméno> --resume <runId>` použije nový kód a staré výsledky.
 
@@ -264,6 +287,7 @@ Volby `agent()`:
 | --- | --- |
 | `label`, `phase` | název agenta a fáze v průběhu a v logu |
 | `schema` | JSON Schema odpovědi; kořen je `object` |
+| `adapter` | `claude` nebo `opencode` pro jednotlivého agenta |
 | `model`, `effort` | model a úsilí; výchozí hodnoty jdou z `--model` a `--effort` |
 | `cwd` | pracovní adresář agenta |
 | `tools` | seznam povolených nástrojů; vše ostatní se odmítne |
@@ -305,6 +329,7 @@ Volby `run` a `resume`:
 | `--run-id <id>` | vlastní ID běhu; jinak `wf_<8 hex>-<3 hex>` |
 | `--max-agents <n>` | tvrdý limit počtu agentů |
 | `--concurrency <n>` | nejvyšší počet souběžných agentů |
+| `--adapter <název>` | výchozí adaptér `agentiscode`: `claude` nebo `opencode` |
 | `--model <m>`, `--effort <úroveň>` | výchozí model a úsilí agentů (`low`, `medium`, `high`, `xhigh`, `max`) |
 | `--cwd <dir>` | adresář projektu: `cwd` agentů a kořen `.ultracode/` |
 | `--quiet`, `--verbose` | potlačí průběh na stderr, nebo přidá volání nástrojů |
@@ -392,7 +417,7 @@ se podívej na konkrétního agenta přes `ultracode logs <runId> --agent <n>`.
 | Proměnná | Význam | Výchozí |
 | --- | --- | --- |
 | `ULTRACODE_AGENT_BIN` | spustitelný soubor agenta | `agentiscode` z `PATH` |
-| `ULTRACODE_AGENT_ADAPTER` | hodnota `agentiscode --adapter` | `claude` |
+| `ULTRACODE_AGENT_ADAPTER` | výchozí adaptér `agentiscode` (`claude`, `opencode`) | `claude` |
 | `ULTRACODE_AGENTIS_TELEMETRY` | `0`, `false`, `no` nebo `off` vypne živý přepis subagentů i karty workflow v Agentisu | zapnuto |
 | `ULTRACODE_MAX_CONCURRENCY` | maximální počet souběžných agentů (přebíjí `--concurrency`) | `min(16, CPU−2)` |
 | `ULTRACODE_WORKFLOWS_DIR` | další adresáře s workflow (oddělené `:`) | — |
@@ -408,13 +433,13 @@ Subagenti dostávají `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, aby nevznikala rekurziv
 ## Bezpečnost
 
 > [!WARNING]
-> Každý agent běží s `--dangerously-skip-permissions` a `IS_SANDBOX=1`. Běží bez dotazů, souběžně a bez
+> Ve výchozím nastavení běží Claude s `--dangerously-skip-permissions`, OpenCode s `--auto`. Agenti běží bez dotazů, souběžně a bez
 > dozoru, může číst a měnit libovolné soubory dostupné uživateli, spouštět příkazy a používat síť. Obsah
 > zpracovávaných souborů navíc může obsahovat **prompt injection**. **Spouštěj ultracode v kontejneru nebo
 > VM** s omezeným přístupem k tajemstvím a síti.
 
-- `disallowedTools` nástroje agentovi skutečně zakáže (např. `Edit`, `Write`).
-- `tools` je skutečný whitelist. Agent s `tools` běží v `--permission-mode dontAsk`, takže vše mimo seznam
+- U Claude `disallowedTools` nástroje agentovi skutečně zakáže (např. `Edit`, `Write`).
+- U Claude je `tools` skutečný whitelist. Agent s `tools` běží v `--permission-mode dontAsk`, takže vše mimo seznam
   se odmítne. Bez `tools` platí `bypassPermissions`.
 - `Bash` může zapisovat i agentovi bez `Edit` a `Write`. Pro režim jen pro čtení použij
   `tools: ['Read', 'Grep', 'Glob']`, případně zákaz zápisu zopakuj v promptu.
@@ -430,7 +455,7 @@ Subagenti dostávají `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, aby nevznikala rekurziv
 | Sémantika `null`, `parallel` a `pipeline` | ano | **stejná** |
 | Determinismus (`Date.now`, `Math.random`) | vyhazuje | **stejné** |
 | Limity (souběžnost, 1000 agentů, 4096 položek, vnoření o 1) | ano | **stejné** |
-| Spuštění | nástroj `Workflow` v session | samostatné CLI; každý agent je `agentiscode` → `claude -p` |
+| Spuštění | nástroj `Workflow` v session | samostatné CLI; každý agent je `agentiscode` → `claude -p` nebo `opencode run` |
 | Oprávnění agentů | podle session | vždy `--dangerously-skip-permissions` (spouštěj v kontejneru nebo VM) |
 | Resume | nezměněný prefix volání | podle obsahu: klíč = prompt, schema, model, effort, cwd a nástroje |
 | Rozpočet | tokeny turnu | žádný (jen `--max-agents`) |

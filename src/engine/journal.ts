@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises'
 import type { JsonSchema, TokenUsage } from '../types.ts'
 
 export interface CallKeyInput {
+  adapter?: string
   prompt: string
   schema?: JsonSchema | null
   /** Effective model (after applying the run defaults); `undefined` = default claude. */
@@ -44,6 +45,8 @@ function sortedOrNull(list: string[] | undefined): string[] | null {
 /** Cache key of one `agent()` call. Tool lists are sets, so they are sorted. */
 export function computeCallKey(input: CallKeyInput): string {
   const canonical = canonicalJson({
+    // Keep journals created before adapter selection reusable for Claude.
+    adapter: input.adapter === 'claude' ? undefined : input.adapter,
     prompt: input.prompt,
     schema: input.schema ?? null,
     model: input.model ?? null,

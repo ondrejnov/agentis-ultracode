@@ -110,7 +110,8 @@ declare function agent<T = any>(prompt: string, opts: AgentOptions & { schema: S
 declare function agent(prompt: string, opts?: AgentOptions): Promise<string | null>
 ```
 
-Starts one agent (a `claude -p` process) and waits for it to finish.
+Starts one agent through agentiscode and waits for it to finish. OpenCode uses `--final-output` and
+`--output-schema`; `systemPrompt` prefixes the prompt and tool restrictions or `maxUsd` fail before launch.
 
 - **Without `schema`:** returns the agent's final text (`string`).
 - **With `schema`:** the agent is forced to return structured output; returns a validated object.
@@ -124,7 +125,8 @@ Starts one agent (a `claude -p` process) and waits for it to finish.
 | `label` | string | first line of the prompt (60 characters) | label in the log, `status`, events; not part of the cache key |
 | `phase` | string | current `phase()` | explicit phase; **inside `pipeline`/`parallel` always use `phase:`**, the global `phase()` is overwritten between concurrent tasks |
 | `schema` | JSON Schema | — | structured output; see below |
-| `model` | string | from `--model`, otherwise the claude model | alias (`sonnet`, `opus`, `haiku`) or full name; preferably do not set it |
+| `adapter` | string | `--adapter`, `ULTRACODE_AGENT_ADAPTER`, saved run option, then `claude` | `claude` or `opencode` |
+| `model` | string | from `--model`, otherwise the adapter default | Claude alias or OpenCode `provider/model` |
 | `effort` | `'low'\|'medium'\|'high'\|'xhigh'\|'max'` | from `--effort`, otherwise default | reasoning level |
 | `cwd` | string | run cwd (`--cwd`) | agent's working directory; relative to the run cwd; must exist |
 | `tools` | string[] | — | **a real whitelist** (`--allowedTools`, e.g. `['Read','Grep','Bash(git diff:*)']`): an agent with `tools` runs in `--permission-mode dontAsk`, so anything not on the list is rejected (including MCP tools and `Skill`; list them if they should be available). Read tools inside cwd are always allowed |

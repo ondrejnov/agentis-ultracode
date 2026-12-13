@@ -1,5 +1,6 @@
 /**
- * Runner for a single agent: spawns `agentiscode --adapter claude --json` (a wrapper over `claude -p`, which
+ * OpenCode uses agentiscode's final-output file and synthetic results (including schema repair turns).
+ * Claude path: spawns `agentiscode --adapter claude --json` (a wrapper over `claude -p`, which
  * normalizes its output into unified JSON Lines events), monitors output, stall watchdog, retry, abort and cleanup
  * of the whole process group.
  *
@@ -37,8 +38,10 @@
 
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { resolveAgentAdapter } from './adapter.ts'
+export { resolveAgentAdapter } from './adapter.ts'
 import { StringDecoder } from 'node:string_decoder'
 import { EMPTY_USAGE } from '../types.ts'
 import type {
@@ -111,10 +114,8 @@ export function resumePrompt(reason: string): string {
   ].join(' ')
 }
 
-/** agentiscode `--adapter`: env `ULTRACODE_AGENT_ADAPTER`, otherwise `claude` (schemas etc. are claude-specific). */
-export function resolveAgentAdapter(): string {
-  const fromEnv = process.env['ULTRACODE_AGENT_ADAPTER']
-  return fromEnv && fromEnv.trim() ? fromEnv.trim() : 'claude'
+function instructions(req: ClaudeRunRequest): string {
+  return [DEFAULT_SUBAGENT_SYSTEM_PROMPT, req.appendSystemPrompt?.trim()].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -125,17 +126,15 @@ export function resolveAgentAdapter(): string {
 export function buildClaudeArgs(req: ClaudeRunRequest): string[] {
   // We always disable Workflow (except via env CLAUDE_CODE_DISABLE_WORKFLOWS), so child agents do not start recursively.
   // agentiscode adds AskUserQuestion itself and merges both into a single `--disallowedTools`.
-  const disallowed = uniqueNonEmpty(['Workflow', ...(req.disallowedTools ?? [])])
-  const args: string[] = [
-    '--adapter',
-    resolveAgentAdapter(),
-    '--json',
-    '--disallowed-tools',
-    disallowed.join(','),
-  ]
+  const adapter = resolveAgentAdapter(req.adapter)
+  const args = ['--adapter', adapter, '--json']
   // bypass = `--dangerously-skip-permissions` straight to claude (below); other modes via agentiscode's `--permission-mode`.
   const mode = req.permissionMode ?? 'bypassPermissions'
-  if (mode !== 'bypassPermissions') args.push('--permission-mode', mode)
+  if (adapter !== 'opencode') {
+    const disallowed = uniqueNonEmpty(['Workflow', ...(req.disallowedTools ?? [])])
+    args.push('--disallowed-tools', disallowed.join(','))
+    if (mode !== 'bypassPermissions') args.push('--permission-mode', mode)
+  }
   if (req.model) args.push('--model', req.model)
   if (req.effort) args.push('--effort', req.effort)
   // live transcript into the Agentis run as a secondary session (the orchestrator's session stays primary)
@@ -148,6 +147,13 @@ export function buildClaudeArgs(req: ClaudeRunRequest): string[] {
   // retry of an interrupted attempt continues its session (the work done so far stays in the agent's context)
   if (req.resumeSessionId) args.push('--resume', req.resumeSessionId)
 
+  if (adapter === 'opencode') {
+    args.push('--final-output', resolve(req.outDir, 'final.txt'))
+    if (req.schema) args.push('--output-schema', resolve(req.outDir, 'schema.json'))
+    if (req.extraArgs?.length) args.push('--extra-args-json', JSON.stringify(req.extraArgs))
+    return args
+  }
+
   // flags agentiscode has no own option for go verbatim to `claude`.
   // Sessions are persisted (no `--no-session-persistence`): without the transcript on disk an interrupted attempt
   // could not be resumed and its whole work would be redone from scratch.
@@ -157,10 +163,7 @@ export function buildClaudeArgs(req: ClaudeRunRequest): string[] {
   const allowed = uniqueNonEmpty(req.allowedTools ?? [])
   if (allowed.length > 0) claudeArgs.push('--allowedTools', allowed.join(','))
   if (req.schema) claudeArgs.push('--json-schema', JSON.stringify(req.schema))
-  const system = req.appendSystemPrompt?.trim()
-    ? `${DEFAULT_SUBAGENT_SYSTEM_PROMPT}\n\n${req.appendSystemPrompt.trim()}`
-    : DEFAULT_SUBAGENT_SYSTEM_PROMPT
-  claudeArgs.push('--append-system-prompt', system)
+  claudeArgs.push('--append-system-prompt', instructions(req))
   if (typeof req.maxBudgetUsd === 'number' && Number.isFinite(req.maxBudgetUsd) && req.maxBudgetUsd > 0) {
     claudeArgs.push('--max-budget-usd', String(req.maxBudgetUsd))
   }
@@ -233,6 +236,8 @@ function trackGroup(pid: number): void {
 // ───────────────────────── runClaude ─────────────────────────
 
 export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult> {
+  req = { ...req, adapter: resolveAgentAdapter(req.adapter) }
+  const openCode = req.adapter === 'opencode'
   const startedAt = Date.now()
   const total = {
     usage: { ...EMPTY_USAGE } as TokenUsage,
@@ -275,6 +280,7 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
   try {
     mkdirSync(req.outDir, { recursive: true })
     writeFileSync(join(req.outDir, 'prompt.txt'), req.prompt)
+    if (openCode && req.schema) writeFileSync(join(req.outDir, 'schema.json'), JSON.stringify(req.schema))
   } catch (err) {
     return {
       ok: false,
@@ -290,6 +296,10 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
     }
   }
 
+  if (openCode && (req.allowedTools || req.disallowedTools?.length || req.maxBudgetUsd !== undefined ||
+      (req.permissionMode && req.permissionMode !== 'bypassPermissions'))) {
+    return finish(false, 0, {}, { kind: 'spawn', message: 'OpenCode cannot enforce tools, disallowedTools, maxUsd or restricted permission modes via agentiscode.' })
+  }
   if (typeof req.prompt !== 'string' || req.prompt.trim() === '') {
     return finish(false, 0, {}, { kind: 'spawn', message: 'Agent prompt is empty.' })
   }
@@ -353,12 +363,13 @@ export async function runClaude(req: ClaudeRunRequest): Promise<ClaudeRunResult>
       ...(claudeDebugEnabled() ? { debugFile: join(req.outDir, DEBUG_FILE) } : {}),
     })
 
+    const prompt = resumeSessionId ? resumePrompt(resumeReason) : req.prompt
     const baseUsage = total.usage
     const outcome = await runAttempt({
       req,
       bin,
       args,
-      prompt: resumeSessionId ? resumePrompt(resumeReason) : req.prompt,
+      prompt: openCode ? `${instructions(req)}\nDo not start other workflows.\n\n${prompt}` : prompt,
       env,
       attempt,
       tun,
@@ -430,12 +441,15 @@ interface AttemptContext {
 
 function runAttempt(ctx: AttemptContext): Promise<Outcome> {
   const { req, tun } = ctx
+  const openCode = req.adapter === 'opencode'
+  const finalFile = join(req.outDir, 'final.txt')
   const streamFile = join(req.outDir, 'stream.jsonl')
   const stderrFile = join(req.outDir, 'stderr.txt')
 
   return new Promise<Outcome>((resolve) => {
     let child: ChildProcess
     try {
+      if (openCode) rmSync(finalFile, { force: true })
       child = spawn(ctx.bin, ctx.args, {
         cwd: req.cwd,
         env: ctx.env,
@@ -467,6 +481,7 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
     const toolIds = new Set<string>()
     const messageUsage = new Map<string, TokenUsage>()
     let toolCalls = 0
+    let stepCost: number | undefined
     let lastUsageSig = -1
 
     let stallTimer: NodeJS.Timeout | undefined
@@ -496,6 +511,7 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
       if (typeof o.session_id === 'string' && o.session_id) sessionId = o.session_id
       switch (o.type) {
         case 'step': {
+          if (openCode && typeof o.cost_usd === 'number') stepCost = (stepCost ?? 0) + o.cost_usd
           if (!o.usage) return
           const key = typeof o.message_id === 'string' ? o.message_id : `step:${messageUsage.size}`
           const prev = messageUsage.get(key)
@@ -509,7 +525,8 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
           return
         }
         case 'tool': {
-          if (o.status !== 'running' || typeof o.name !== 'string') return
+          if (typeof o.name !== 'string') return
+          if (o.status !== 'running' && !(openCode && (o.status === 'completed' || o.status === 'error'))) return
           const id = typeof o.id === 'string' && o.id ? o.id : `tool:${toolIds.size}`
           if (toolIds.has(id)) return
           toolIds.add(id)
@@ -532,6 +549,11 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
           return
         }
         case 'result': {
+          // A schema repair can follow a result. Wait for the wrapper to validate and write final.txt.
+          if (openCode) {
+            syntheticResult = o
+            return
+          }
           if (resultEvent) return // we take the first result
           if (o.synthetic === true) {
             // computed by agentiscode: claude itself produced no result
@@ -636,11 +658,11 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
       const stderrText = stderrTail.trim()
       const tail = stderrText ? ` | stderr: ${truncate(stderrText, 500)}` : ''
       const running = runningUsage()
-      const res = resultEvent as Json | null
+      const res = openCode ? syntheticResult : resultEvent
       // An error result event often carries zero usage – but the tokens were already spent, so take the running snapshot.
-      const resUsage = res?.usage ? toUsage(res.usage) : null
+      const resUsage = res?.usage && !(openCode && messageUsage.size) ? toUsage(res.usage) : null
       const usage = resUsage && resUsage.inputTokens + resUsage.outputTokens + resUsage.cacheReadTokens + resUsage.cacheCreationTokens > 0 ? resUsage : running
-      const costUsd = res && typeof res.cost_usd === 'number' ? res.cost_usd : 0
+      const costUsd = stepCost ?? (res && typeof res.cost_usd === 'number' ? res.cost_usd : 0)
       const numTurns = res && typeof res.num_turns === 'number' ? res.num_turns : messageUsage.size
       const base = { usage, costUsd, numTurns, toolCalls, ...(sessionId ? { sessionId } : {}) }
       const fail = (kind: ClaudeErrorKind, message: string, retryable: boolean): Outcome => ({
@@ -659,6 +681,7 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
       }
 
       const cleanSuccess =
+        !openCode &&
         res !== null &&
         res.is_error !== true &&
         (!req.schema || (res.structured_output !== undefined && res.structured_output !== null))
@@ -684,6 +707,27 @@ function runAttempt(ctx: AttemptContext): Promise<Outcome> {
           `Agent produced no output for ${tun.stallMs} ms (stalled) and was terminated.${tail}`,
           true,
         )
+      }
+
+      if (openCode) {
+        if (exitCode === 4 || ((exitCode !== 0 || res?.is_error) && isUsageLimitError(stderrText))) {
+          return fail('usage_limit', `OpenCode usage limit exhausted.${tail}`, false)
+        }
+        if (exitCode === 3 && req.schema) return fail('schema', `OpenCode failed schema validation.${tail}`, false)
+        if (exitCode !== 0 || exitSignal || !res || res.is_error || res.exit_signal || res.exit_code) {
+          return fail('exit', `OpenCode failed (agentiscode exit ${exitSignal ?? exitCode}, runtime ${res?.exit_signal ?? res?.exit_code ?? 'unknown'}).${tail}`, exitCode !== 2)
+        }
+        try {
+          const text = readFileSync(finalFile, 'utf8').trim()
+          if (!text) return fail('exit', 'OpenCode returned no final answer.', true)
+          const structured = req.schema ? JSON.parse(text) : null
+          if (req.schema && (!structured || typeof structured !== 'object' || Array.isArray(structured))) {
+            return fail('schema', 'OpenCode returned a non-object answer.', true)
+          }
+          return { ok: true, text, structured, ...base, retryable: false }
+        } catch (err) {
+          return fail(err instanceof SyntaxError ? 'schema' : 'exit', `Invalid OpenCode final output: ${errMsg(err)}`, true)
+        }
       }
 
       if (res) {

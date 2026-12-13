@@ -1,6 +1,6 @@
 /** CLI help texts. */
 
-export const MAIN_HELP = `ultracode — dynamic workflows on top of \`agentiscode\` (claude -p)
+export const MAIN_HELP = `ultracode — dynamic workflows on top of \`agentiscode\` (Claude Code or OpenCode)
 
 Usage:
   ultracode <command> [options]
@@ -34,6 +34,7 @@ const RUN_OPTIONS = `Options:
   --cwd <dir>              project directory (agents' cwd and root of .ultracode/); default current
   --concurrency <n>        max. concurrent agents (default min(16, CPU-2))
   --max-agents <n>         max. agents per run (default 1000)
+  --adapter <name>         agentiscode adapter: claude (default) or opencode
   --model <m>              default model of agents
   --effort <level>         default effort of agents: low|medium|high|xhigh|max
   --run-id <id>            custom run id

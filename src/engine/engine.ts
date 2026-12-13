@@ -7,6 +7,7 @@
  * it throws only for misuse: a nonexistent workflow/run or an invalid script (ScriptValidationError).
  */
 import { randomBytes, randomInt } from 'node:crypto'
+import { resolveAgentAdapter } from '../runner/adapter.ts'
 import { existsSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
@@ -232,6 +233,7 @@ function resolveScriptFile(ref: string, cwd: string): string {
 
 /** Run options saved to `options.json` so that `resume` inherits them (model/effort are part of the cache key). */
 interface StoredRunOptions {
+  adapter?: string
   model?: string
   effort?: EffortLevel
   concurrency?: number
@@ -254,6 +256,7 @@ function mergeOptions(opts: RunOptions, stored: StoredRunOptions): StoredRunOpti
   // runs stored by older versions may carry the removed token/USD limits
   delete (out as { maxUsd?: unknown }).maxUsd
   delete (out as { maxOutputTokens?: unknown }).maxOutputTokens
+  out.adapter = resolveAgentAdapter(opts.adapter, stored.adapter)
   if (opts.model !== undefined) out.model = opts.model
   if (opts.effort !== undefined) out.effort = opts.effort
   if (opts.concurrency !== undefined) out.concurrency = opts.concurrency
@@ -642,6 +645,7 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
     agentCalls++
 
     // effective values
+    const adapter = aopts.adapter ?? eff.adapter
     const model = aopts.model ?? eff.model
     const effort = aopts.effort ?? eff.effort
     const agentCwd = aopts.cwd ? resolve(cwd, aopts.cwd) : cwd
@@ -650,6 +654,7 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
 
     // (2) cache lookup
     const key = computeCallKey({
+      adapter,
       prompt,
       schema: aopts.schema ?? null,
       model,
@@ -726,6 +731,7 @@ async function runWorkflowImpl(opts: RunOptions, deps: EngineDeps, lock: { relea
         ...(interrupted ? { resumeSessionId: interrupted.sessionId } : {}),
       })
       const req: ClaudeRunRequest = {
+        adapter,
         prompt,
         cwd: agentCwd,
         outDir: join(runDir, 'agents', String(id)),

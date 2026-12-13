@@ -20,6 +20,7 @@ const KNOWN = new Set([
   'label',
   'phase',
   'schema',
+  'adapter',
   'model',
   'effort',
   'cwd',
@@ -87,6 +88,11 @@ export function validateAgentCall(prompt: unknown, rawOpts: unknown): ValidatedA
   if (label !== undefined) opts.label = label
   const phase = str('phase')
   if (phase !== undefined) opts.phase = phase
+  const adapter = str('adapter')
+  if (adapter !== undefined) {
+    if (adapter !== 'claude' && adapter !== 'opencode') fail('agent(): adapter must be claude or opencode.')
+    opts.adapter = adapter
+  }
   const model = str('model')
   if (model !== undefined) opts.model = model
   const cwd = str('cwd')

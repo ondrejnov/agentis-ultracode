@@ -111,6 +111,33 @@ function start(sb: Sandbox, args: string[], extraEnv: NodeJS.ProcessEnv = {}): R
   return { child, done }
 }
 
+it('OpenCode: validated final file, intermediate steps, mixed adapters and resume isolation', async () => {
+  const sb = makeSandbox()
+  sb.script('mixed.workflow.ts', `
+    export const meta = { name: 'mixed', description: 'mixed adapters' }
+    return [
+      await agent('first', {systemPrompt: 'Extra instructions'}),
+      await agent('second', {schema: {type:'object',properties:{title:{type:'string'}}}}),
+      await agent('[[fake:text Claude]]', {adapter:'claude'}),
+    ]
+  `)
+  const r = await run(sb, ['run', 'mixed', '--adapter', 'opencode', '--run-id', 'mixed'])
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout), ['open answer', { title: 'x' }, 'Claude'])
+  const [first, second] = readFakeLog(sb)
+  assert.match(first!.prompt, /Extra instructions/)
+  assert.ok(!first!.args.includes('--extra-args-json') && !first!.args.includes('--disallowed-tools'))
+  assert.ok(second!.args.includes('--output-schema'))
+  const result = readJson(join(runDirs(sb)[0]!, 'agents/1/result.json'))
+  assert.equal(result.usage.outputTokens, 10)
+  assert.equal(result.costUsd, 0.2)
+  assert.equal(result.toolCalls, 1)
+  assert.equal((await run(sb, ['resume', 'mixed'])).code, 0)
+  assert.equal(readFakeLog(sb).length, 3)
+  assert.equal((await run(sb, ['resume', 'mixed', '--adapter', 'claude'])).code, 0)
+  assert.equal(readFakeLog(sb).length, 5)
+})
+
 async function run(sb: Sandbox, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<Finished> {
   return start(sb, args, extraEnv).done
 }

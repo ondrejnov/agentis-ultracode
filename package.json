@@ -1,6 +1,6 @@
 {
   "name": "agentis-ultracode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Custom runtime for dynamic workflows (like Claude Code /workflows): a TypeScript script orchestrates many agents started via `agentiscode` (claude -p).",
   "type": "module",
   "license": "UNLICENSED",

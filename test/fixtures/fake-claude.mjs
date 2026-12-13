@@ -301,6 +301,21 @@ async function main() {
   const stderrText = val('stderr')
   if (stderrText) emit({ type: 'stderr', line: String(stderrText) })
 
+  if (argValue('--adapter') === 'opencode') {
+    emit({ type: 'session', adapter: 'opencode', session_id: sessionId })
+    emit({ type: 'tool', id: 'call_1', name: 'read', status: 'completed' })
+    const schema = argValue('--output-schema')
+    const answer = schema ? JSON.stringify(minimalFromSchema(JSON.parse(readFileSync(schema, 'utf8')))) : 'open answer'
+    for (const text of ['intermediate', answer]) {
+      emit({ type: 'text', text })
+      emit({ type: 'step', usage: { input_tokens: 4, output_tokens: 5 }, cost_usd: 0.1 })
+    }
+    emit({ type: 'result', synthetic: true, is_error: false, exit_code: 0, usage: { output_tokens: 5 }, cost_usd: 0.1 })
+    writeFileSync(argValue('--final-output'), answer + '\n')
+    process.exitCode = num('exit-code', 0)
+    return
+  }
+
   emit({
     type: 'session',
     adapter: 'claude',

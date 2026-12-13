@@ -30,6 +30,26 @@ function req(prompt: string, extra: Partial<ClaudeRunRequest> = {}): ClaudeRunRe
   return { prompt, cwd: sb.cwd, outDir: sb.outDir, stallMs: 10_000, ...extra }
 }
 
+it('OpenCode rejects unsupported restrictions before starting the agent', async () => {
+  setup()
+  for (const extra of [{ allowedTools: [] }, { disallowedTools: ['Write'] }, { maxBudgetUsd: 1 }]) {
+    const r = await runClaude(req('restricted', { adapter: 'opencode', ...extra }))
+    assert.equal(r.ok, false)
+    assert.match(r.error!.message, /cannot enforce/)
+  }
+  assert.equal(readLog(sb).length, 0)
+})
+
+it('OpenCode never accepts a final file when agentiscode rejects the schema', async () => {
+  setup()
+  process.env.ULTRACODE_AGENT_ADAPTER = 'opencode'
+  const r = await runClaude(req('[[fake:exit-code 3]]', {
+    schema: { type: 'object', properties: {} }, maxAttempts: 1,
+  }))
+  assert.equal(r.error?.kind, 'schema')
+  assert.equal(r.structured, null)
+})
+
 afterEach(() => {
   // restore the environment to its original state and clean up
   for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]

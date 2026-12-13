@@ -6,7 +6,7 @@ description: Use when a task is worth splitting across many agents (auditing or 
 # Writing and running workflows for ultracode
 
 `ultracode` runs your TypeScript script, and the script orchestrates many agents in parallel; each agent is
-a separate `agentiscode` → `claude -p` process. The script is **deterministic control code** (loops, branching, fan-out),
+a separate `agentiscode` process (Claude Code or OpenCode). The script is **deterministic control code** (loops, branching, fan-out),
 agents do the non-deterministic work (read code, fix, evaluate). The script itself has no access to files
 or the shell — everything that touches the world is done by an agent.
 
@@ -304,6 +304,9 @@ ultracode run ./examples/audit-routes.workflow.ts --args-file args.json
 - `--args '<json>'` / `--args-file <path>`: the value of the `args` global (real JSON, not a string containing JSON).
 - Limits: `--max-agents <n>`, `--concurrency <n>`. There is no token or cost budget.
   For an untested workflow with a large fan-out, set `--max-agents`.
+- `--adapter claude|opencode`: run default; `agent(prompt, { adapter: 'opencode' })` overrides it.
+  For OpenCode use `provider/model` or omit the model. Claude tool restrictions and `maxUsd` fail before launch;
+  `systemPrompt` is prepended to the user prompt. Use agentiscode with `--final-output` and `--output-schema`.
 - `--model <m>`, `--effort <low|medium|high|xhigh|max>`: default values for agents without their own choice.
 - `--run-id <id>`: a custom run ID (useful for automation); otherwise `wf_<8hex>-<3hex>`.
 - `--cwd <dir>`: the project directory (the agents' cwd and the root of `.ultracode/`).

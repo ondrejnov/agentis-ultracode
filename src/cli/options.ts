@@ -23,6 +23,7 @@ const RUN_OPTS: Record<string, OptDef> = {
   'args-file': { type: 'string' },
   concurrency: { type: 'string' },
   'max-agents': { type: 'string' },
+  adapter: { type: 'string' },
   model: { type: 'string' },
   effort: { type: 'string' },
   'run-id': { type: 'string' },

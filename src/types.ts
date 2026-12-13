@@ -80,6 +80,7 @@ export interface WorkflowMeta {
 
 /** Options of one `agent(prompt, opts)` call in a script (public API — see types/workflow.d.ts). */
 export interface AgentOptions {
+  adapter?: 'claude' | 'opencode'
   /** Display label in the log/events. */
   label?: string
   /** Explicit assignment to a phase (inside pipeline/parallel, so it does not race with the global phase()). */
@@ -125,6 +126,7 @@ export interface AgentisTelemetryTarget {
 }
 
 export interface ClaudeRunRequest {
+  adapter?: string
   prompt: string
   cwd: string
   /** Directory for this agent's artifacts: prompt.txt, stream.jsonl, stderr.txt, result.json. The runner creates it. */
@@ -269,6 +271,7 @@ export interface RunOptions {
   concurrency?: number
   /** Total agents per run (default 1000). */
   maxAgents?: number
+  adapter?: 'claude' | 'opencode'
   /** Default model/effort for agents that do not specify them. */
   model?: string
   effort?: EffortLevel

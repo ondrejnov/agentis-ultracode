@@ -69,7 +69,9 @@ interface AgentOptions {
   phase?: string
   /** Forces structured output; `agent()` then returns a validated object. */
   schema?: WorkflowJsonSchema
-  /** Model alias (`sonnet`, `opus`, `haiku`, …) or full name. Default: inherited from the run. Preferably omit. */
+  /** Override the run's agentiscode adapter. OpenCode does not support tools, disallowedTools or maxUsd. */
+  adapter?: 'claude' | 'opencode'
+  /** Claude alias or OpenCode provider/model. Default: inherited from the run. */
   model?: string
   /** Reasoning effort level. Default: inherited from the run. `low` for mechanical steps. */
   effort?: EffortLevel
@@ -96,7 +98,7 @@ interface AgentOptions {
 type AgentOptionsWithSchema = AgentOptions & { schema: WorkflowJsonSchema }
 
 /**
- * Runs one agent (`agentiscode` → `claude -p`). Without `schema` returns the final text; with `schema` a validated object.
+ * Runs one agent via agentiscode. Without `schema` returns the final text; with `schema` a validated object.
  * Returns `null` when the agent fails terminally (after retry/stall restarts) or is aborted – ALWAYS before
  * use, filter with `.filter(Boolean)` / handle `null`.
  * Throws only on a script error (invalid schema, …), when the agent limit is reached (`code === 'AGENT_LIMIT'`),
